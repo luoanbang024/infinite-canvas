@@ -18,8 +18,12 @@ func New() *gin.Engine {
 	exportRequest := func(r *http.Request) bool {
 		return strings.HasPrefix(r.URL.Path, "/api/hn/projects/") && (strings.Contains(r.URL.Path, "/export-protocol/") || strings.Contains(r.URL.Path, "/export-commands"))
 	}
+	providerRequest := func(r *http.Request) bool {
+		return r.URL.Path == "/api/hn/providers/status" ||
+			(strings.HasPrefix(r.URL.Path, "/api/hn/projects/") && (strings.HasSuffix(r.URL.Path, "/submit") || strings.HasSuffix(r.URL.Path, "/execution") || strings.HasSuffix(r.URL.Path, "/poll-archive")))
+	}
 	recoveryRequest := func(r *http.Request) bool {
-		return exportRequest(r) || reorderRequest(r) || strings.HasPrefix(r.URL.Path, "/api/hn/projects/") && (strings.Contains(r.URL.Path, "/placement-commands") || r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/items"))
+		return providerRequest(r) || exportRequest(r) || reorderRequest(r) || strings.HasPrefix(r.URL.Path, "/api/hn/projects/") && (strings.Contains(r.URL.Path, "/placement-commands") || r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/items"))
 	}
 	router := gin.New()
 	router.Use(gin.LoggerWithConfig(gin.LoggerConfig{Skip: func(c *gin.Context) bool { return recoveryRequest(c.Request) }}), gin.Recovery(), func(c *gin.Context) {
@@ -27,7 +31,9 @@ func New() *gin.Engine {
 			defer func() {
 				if recover() != nil {
 					msg := "PLACEMENT_STORE_UNAVAILABLE"
-					if exportRequest(c.Request) {
+					if providerRequest(c.Request) {
+						msg = "PROVIDER_OPERATION_UNAVAILABLE"
+					} else if exportRequest(c.Request) {
 						msg = "EXPORT_STORE_UNAVAILABLE"
 					} else if reorderRequest(c.Request) {
 						msg = "REORDER_STORE_UNAVAILABLE"
@@ -53,6 +59,20 @@ func New() *gin.Engine {
 		handler.HNPrepareGeneration(c.Writer, c.Request, c.Param("projectId"))
 	})
 	api.OPTIONS("/hn/projects/:projectId/generations/prepare", gin.WrapF(handler.HNReferenceOptions))
+	api.GET("/hn/providers/status", gin.WrapF(handler.HNProviderStatus))
+	api.OPTIONS("/hn/providers/status", func(c *gin.Context) { handler.HNProviderOptions(c.Writer, c.Request, true) })
+	api.GET("/hn/projects/:projectId/generations/:generationId/execution", func(c *gin.Context) {
+		handler.HNGenerationExecution(c.Writer, c.Request, c.Param("projectId"), c.Param("generationId"))
+	})
+	api.OPTIONS("/hn/projects/:projectId/generations/:generationId/execution", func(c *gin.Context) { handler.HNProviderOptions(c.Writer, c.Request, true) })
+	api.POST("/hn/projects/:projectId/generations/:generationId/submit", func(c *gin.Context) {
+		handler.HNSubmitGeneration(c.Writer, c.Request, c.Param("projectId"), c.Param("generationId"))
+	})
+	api.OPTIONS("/hn/projects/:projectId/generations/:generationId/submit", func(c *gin.Context) { handler.HNProviderOptions(c.Writer, c.Request, false) })
+	api.POST("/hn/projects/:projectId/task-bindings/:taskBindingId/poll-archive", func(c *gin.Context) {
+		handler.HNPollAndArchiveTask(c.Writer, c.Request, c.Param("projectId"), c.Param("taskBindingId"))
+	})
+	api.OPTIONS("/hn/projects/:projectId/task-bindings/:taskBindingId/poll-archive", func(c *gin.Context) { handler.HNProviderOptions(c.Writer, c.Request, false) })
 	api.POST("/hn/projects/:projectId/generations/:generationId/results/local-archive", func(c *gin.Context) {
 		handler.HNLocalResultArchive(c.Writer, c.Request, c.Param("projectId"), c.Param("generationId"), "")
 	})

@@ -5,6 +5,7 @@ import { App, Button, Modal } from "antd";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { HN_LOCAL_CONFIRMATION, HN_LOCAL_ERRORS, HN_LOCAL_EXPLANATION, HNLocalPrepareController, type HNLocalDependencies, type HNLocalEntry, type HNLocalIntent } from "./hn-local-canvas-prepare";
+import { CanvasHNGoogleGenerateSection } from "./canvas-hn-google-generate-section";
 import type { HNLocalPreparedReceipt } from "../types";
 
 export function HNLocalPrepareContent({ entry, onPrepare }: { entry: HNLocalEntry; onPrepare: () => void }) {
@@ -59,5 +60,6 @@ export function CanvasHNLocalPrepareDialog({ open, canvasProjectId, nodeId, cont
     return <Modal title="本地视频准备" open={open && !!nodeId} centered footer={null} onCancel={onClose} styles={{ body: { color: theme.node.text } }}>
         {preview ? <p className="mb-4 text-sm">当前意图预览：{preview.model || "未指定（本地意图）"} · {preview.seconds} 秒 · {preview.vquality} · {preview.size} · {preview.references} 个参考</p> : null}
         {entry ? <HNLocalPrepareContent entry={entry} onPrepare={prepare} /> : <p>{HN_LOCAL_EXPLANATION}</p>}
+        {entry?.receipt ? <CanvasHNGoogleGenerateSection hnProjectId={entry.receipt.hnProjectId} generationId={entry.receipt.generationId} request={dependencies.request} /> : null}
     </Modal>;
 }
