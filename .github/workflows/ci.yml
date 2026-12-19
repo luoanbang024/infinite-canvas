@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, our-main, 'feat/**', 'feature/**']
   pull_request:
 
 jobs:
@@ -13,8 +13,19 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Go test
-        run: go test ./...
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - name: Install web dependencies for Go->Bun contract tests
+        working-directory: web
+        run: bun install --frozen-lockfile
+      - name: Go test (root + Go->Bun contract tests)
+        run: |
+          BUN_BIN="$(which bun)"
+          HN_R22_BUN="$BUN_BIN" HN_R26_BUN="$BUN_BIN" go test ./... -count=1
+      - name: Go test (comfy-bridge)
+        working-directory: canvas-agent/native/comfy-bridge
+        run: go test ./... -count=1
 
   web-build:
     runs-on: ubuntu-latest
@@ -31,5 +42,9 @@ jobs:
           bun-version: 1.3.14
       - name: Install dependencies
         run: bun install --frozen-lockfile
+      - name: Typecheck
+        run: bun run typecheck
+      - name: Frontend tests
+        run: bun run test
       - name: Build
         run: bun run build
