@@ -17,6 +17,7 @@ type Props = {
     hnProjectId: string;
     generationId: string;
     request?: typeof fetch;
+    onStateChanged?: () => void;
 };
 
 export type HNGoogleActiveAction = "submit" | "poll" | null;
@@ -89,7 +90,7 @@ export function HNGoogleGeneratePanel({
     );
 }
 
-export function CanvasHNGoogleGenerateSection({ hnProjectId, generationId, request }: Props) {
+export function CanvasHNGoogleGenerateSection({ hnProjectId, generationId, request, onStateChanged }: Props) {
     const { modal } = App.useApp();
     const [provider, setProvider] = useState<HNVideoProviderStatus | null>(null);
     const [execution, setExecution] = useState<HNGenerationExecutionState | null>(null);
@@ -154,10 +155,14 @@ export function CanvasHNGoogleGenerateSection({ hnProjectId, generationId, reque
             okText: "确认提交",
             cancelText: "取消",
             onCancel: () => {
-                confirmingRef.current = false;
+                if (targetSeqRef.current === seq) {
+                    confirmingRef.current = false;
+                }
             },
             onOk: async () => {
-                confirmingRef.current = false;
+                if (targetSeqRef.current === seq) {
+                    confirmingRef.current = false;
+                }
                 if (inFlightRef.current || !mountedRef.current || targetSeqRef.current !== seq) return;
                 inFlightRef.current = true;
                 setActiveAction("submit");
@@ -177,8 +182,11 @@ export function CanvasHNGoogleGenerateSection({ hnProjectId, generationId, reque
                     await refresh(seq, { preserveError: submitFailed });
                     if (mountedRef.current && targetSeqRef.current === seq) {
                         setActiveAction(null);
+                        onStateChanged?.();
                     }
-                    inFlightRef.current = false;
+                    if (targetSeqRef.current === seq) {
+                        inFlightRef.current = false;
+                    }
                 }
             },
         });
@@ -207,8 +215,11 @@ export function CanvasHNGoogleGenerateSection({ hnProjectId, generationId, reque
             await refresh(seq, { preserveError: pollFailed });
             if (mountedRef.current && targetSeqRef.current === seq) {
                 setActiveAction(null);
+                onStateChanged?.();
             }
-            inFlightRef.current = false;
+            if (targetSeqRef.current === seq) {
+                inFlightRef.current = false;
+            }
         }
     };
 

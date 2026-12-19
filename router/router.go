@@ -20,7 +20,7 @@ func New() *gin.Engine {
 	}
 	providerRequest := func(r *http.Request) bool {
 		return r.URL.Path == "/api/hn/providers/status" ||
-			(strings.HasPrefix(r.URL.Path, "/api/hn/projects/") && (strings.HasSuffix(r.URL.Path, "/submit") || strings.HasSuffix(r.URL.Path, "/execution") || strings.HasSuffix(r.URL.Path, "/poll-archive")))
+			(strings.HasPrefix(r.URL.Path, "/api/hn/projects/") && (strings.HasSuffix(r.URL.Path, "/workbench") || strings.HasSuffix(r.URL.Path, "/submit") || strings.HasSuffix(r.URL.Path, "/execution") || strings.HasSuffix(r.URL.Path, "/poll-archive")))
 	}
 	recoveryRequest := func(r *http.Request) bool {
 		return providerRequest(r) || exportRequest(r) || reorderRequest(r) || strings.HasPrefix(r.URL.Path, "/api/hn/projects/") && (strings.Contains(r.URL.Path, "/placement-commands") || r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/items"))
@@ -61,6 +61,10 @@ func New() *gin.Engine {
 	api.OPTIONS("/hn/projects/:projectId/generations/prepare", gin.WrapF(handler.HNReferenceOptions))
 	api.GET("/hn/providers/status", gin.WrapF(handler.HNProviderStatus))
 	api.OPTIONS("/hn/providers/status", func(c *gin.Context) { handler.HNProviderOptions(c.Writer, c.Request, true) })
+	api.GET("/hn/projects/:projectId/workbench", func(c *gin.Context) {
+		handler.HNWorkbenchSnapshot(c.Writer, c.Request, c.Param("projectId"))
+	})
+	api.OPTIONS("/hn/projects/:projectId/workbench", func(c *gin.Context) { handler.HNProviderOptions(c.Writer, c.Request, true) })
 	api.GET("/hn/projects/:projectId/generations/:generationId/execution", func(c *gin.Context) {
 		handler.HNGenerationExecution(c.Writer, c.Request, c.Param("projectId"), c.Param("generationId"))
 	})

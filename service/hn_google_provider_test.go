@@ -555,3 +555,102 @@ func TestHNGoogleProviderTerminalFailureAndSubmitUnknown(t *testing.T) {
 		t.Fatalf("expected SUBMISSION_UNKNOWN persisted, got err=%v state=%+v", err, st)
 	}
 }
+
+func TestHNGoogleProviderSubmitAcceptsLargeInline200Response(t *testing.T) {
+	root := t.TempDir()
+	projectID := "canvas-google-inline-sync-1"
+	gen := prepareFrozenGoogleTestGeneration(t, root, projectID, false, "")
+	const interactionID = "interaction_sync_inline_001"
+	const bearerToken = "ya29.test-sync-token-1234567890"
+	largeInlinePayload := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("A"), 80<<10)) // > 64 KiB
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":     interactionID,
+			"status": "completed",
+			"outputs": []map[string]any{
+				{
+					"type":      "video",
+					"delivery":  "inline",
+					"mime_type": "video/mp4",
+					"data":      largeInlinePayload,
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	provider := &HNGoogleProvider{
+		Config: HNGoogleConfig{
+			ProjectID:    "gen-lang-client-0458009203",
+			Location:     "global",
+			DefaultModel: HNGoogleInteractionsDefaultModel,
+			DeliveryMode: HNGoogleDeliveryInline,
+		},
+		TokenSource: stubGoogleTokenSource{token: bearerToken, avail: true},
+		baseURL:     srv.URL,
+		tlsConfig:   srv.Client().Transport.(*http.Transport).TLSClientConfig,
+	}
+
+	binding, err := SubmitHNProviderGeneration(context.Background(), root, projectID, gen.GenerationID, provider)
+	if err != nil {
+		t.Fatalf("expected large inline 200 submit response to succeed, got %v", err)
+	}
+	if binding.ProviderTaskID != interactionID {
+		t.Fatalf("expected interaction ID %q, got %q", interactionID, binding.ProviderTaskID)
+	}
+
+	// Non-2xx inline response > 64 KiB stays capped (ErrHNProviderProtocol -> ErrHNSubmissionUnknown).
+	genErrCap := prepareFrozenGoogleTestGeneration(t, root, projectID, false, "")
+	errCapSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write(bytes.Repeat([]byte("X"), 70<<10))
+	}))
+	defer errCapSrv.Close()
+	errProv := *provider
+	errProv.baseURL = errCapSrv.URL
+	errProv.tlsConfig = errCapSrv.Client().Transport.(*http.Transport).TLSClientConfig
+	if _, err := SubmitHNProviderGeneration(context.Background(), root, projectID, genErrCap.GenerationID, &errProv); !errors.Is(err, ErrHNSubmissionUnknown) {
+		t.Fatalf("expected ErrHNSubmissionUnknown for oversized 500 inline response, got %v", err)
+	}
+	if errProv.LastSafeDiagnostic != "response_read_or_size_limit" {
+		t.Fatalf("expected response_read_or_size_limit diagnostic, got %q", errProv.LastSafeDiagnostic)
+	}
+
+	// 200 OK in URI mode stays capped at 64 KiB.
+	genURICap := prepareFrozenGoogleTestGeneration(t, root, projectID, false, "")
+	uriProv := *provider
+	uriProv.Config.DeliveryMode = HNGoogleDeliveryURI
+	uriProv.Config.OutputBucket = "hn-ai-ic-p0b-output-22734694147"
+	if _, err := SubmitHNProviderGeneration(context.Background(), root, projectID, genURICap.GenerationID, &uriProv); !errors.Is(err, ErrHNSubmissionUnknown) {
+		t.Fatalf("expected ErrHNSubmissionUnknown for oversized 200 URI response, got %v", err)
+	}
+	if uriProv.LastSafeDiagnostic != "response_read_or_size_limit" {
+		t.Fatalf("expected response_read_or_size_limit for oversized URI response, got %q", uriProv.LastSafeDiagnostic)
+	}
+
+	// Explicit p.timeout overrides 180s/90s defaults.
+	genTimeout := prepareFrozenGoogleTestGeneration(t, root, projectID, false, "")
+	slowSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	defer slowSrv.Close()
+	timeoutProv := *provider
+	timeoutProv.baseURL = slowSrv.URL
+	timeoutProv.tlsConfig = slowSrv.Client().Transport.(*http.Transport).TLSClientConfig
+	timeoutProv.timeout = 80 * time.Millisecond
+	started := time.Now()
+	if _, err := SubmitHNProviderGeneration(context.Background(), root, projectID, genTimeout.GenerationID, &timeoutProv); !errors.Is(err, ErrHNSubmissionUnknown) {
+		t.Fatalf("expected timeout -> ErrHNSubmissionUnknown, got %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("expected p.timeout (80ms) to override 180s default, elapsed=%v", elapsed)
+	}
+}

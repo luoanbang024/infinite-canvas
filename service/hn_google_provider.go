@@ -283,7 +283,14 @@ func (p *HNGoogleProvider) Submit(ctx context.Context, req HNVideoSubmitRequest)
 		url.PathEscape(p.Config.ProjectID),
 		url.PathEscape(p.Config.Location),
 	)
-	client, cleanup := p.httpClient(60 * time.Second)
+	submitTimeout := p.timeout
+	if submitTimeout <= 0 {
+		submitTimeout = 180 * time.Second
+		if p.Config.DeliveryMode == HNGoogleDeliveryURI {
+			submitTimeout = 90 * time.Second
+		}
+	}
+	client, cleanup := p.httpClient(submitTimeout)
 	defer cleanup()
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, io.NopCloser(bytes.NewReader(body)))
@@ -304,8 +311,13 @@ func (p *HNGoogleProvider) Submit(ctx context.Context, req HNVideoSubmitRequest)
 	defer resp.Body.Close()
 	p.LastHTTPStatus = resp.StatusCode
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, hnGoogleSubmitRespMaxBytes+1))
-	if err != nil || len(raw) > hnGoogleSubmitRespMaxBytes {
+	maxRespBytes := int64(hnGoogleSubmitRespMaxBytes)
+	if p.Config.DeliveryMode == HNGoogleDeliveryInline &&
+		(resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusAccepted) {
+		maxRespBytes = int64(hnGooglePollRespMaxBytes)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxRespBytes+1))
+	if err != nil || int64(len(raw)) > maxRespBytes {
 		p.LastSafeDiagnostic = "response_read_or_size_limit"
 		return SubmissionAcceptance{}, ErrHNProviderProtocol
 	}

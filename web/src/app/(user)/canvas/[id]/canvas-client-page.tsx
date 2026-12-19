@@ -56,6 +56,7 @@ import { buildNodeChatMessages, buildNodeGenerationContext, buildNodeGenerationI
 import { CanvasNodeHoverToolbar, CanvasNodeInfoModal } from "../components/canvas-node-hover-toolbar";
 import { CanvasHNLocalPrepareDialog } from "../components/canvas-hn-local-prepare-dialog";
 import { CanvasHNLocalArchiveDialog } from "../components/canvas-hn-local-archive-dialog";
+import { CanvasHNWorkbenchDrawer } from "../components/canvas-hn-workbench-drawer";
 import { HNLocalArchiveController, mergeHNLocalArchiveReceipt } from "../components/hn-local-canvas-archive";
 import { HNLocalCandidateController, mergeHNLocalCandidateReceipt } from "../components/hn-local-canvas-candidate";
 import { HNLocalSelectionController, mergeHNLocalSelectionReceipt } from "../components/hn-local-canvas-selection";
@@ -413,6 +414,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     const [infoNodeId, setInfoNodeId] = useState<string | null>(null);
     const [localPrepareNodeId, setLocalPrepareNodeId] = useState<string | null>(null);
     const [localArchiveNodeId, setLocalArchiveNodeId] = useState<string | null>(null);
+    const [hnWorkbenchOpen, setHnWorkbenchOpen] = useState(false);
     const [, refreshLocalArchive] = useState(0);
     const localArchiveController = useRef<HNLocalArchiveController | null>(null);
     if (!localArchiveController.current) localArchiveController.current = new HNLocalArchiveController(() => refreshLocalArchive((n) => n + 1));
@@ -4208,6 +4210,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         setAssistantMounted(true);
                         setAgentPanel((current) => ({ ...current, open: true }));
                     }}
+                    onOpenHNWorkbench={() => setHnWorkbenchOpen(true)}
                 />
 
                 <InfiniteCanvas
@@ -4550,6 +4553,21 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 <CanvasNodeInfoModal node={infoNode} open={Boolean(infoNode)} onClose={() => setInfoNodeId(null)} />
                 <CanvasHNLocalPrepareDialog open={Boolean(localPrepareNodeId)} canvasProjectId={projectId} nodeId={localPrepareNodeId} controller={localPrepareController.current!} intentRevision={localPrepareSnapshot} readIntent={readLocalPrepareIntent} dependencies={localPrepareDependencies} onReceipt={receiveLocalPrepareReceipt} onClose={() => setLocalPrepareNodeId(null)} />
                 <CanvasHNLocalArchiveDialog sequenceExport={localExportController.current!} reorder={localReorderController.current!} open={Boolean(localArchiveNodeId)} canvasProjectId={projectId} nodeId={localArchiveNodeId} controller={localArchiveController.current!} targetRevision={localArchiveSnapshot} readTarget={readLocalArchiveTarget} dependencies={localArchiveDependencies} onReceipt={receiveLocalArchiveReceipt} onClose={() => setLocalArchiveNodeId(null)} candidate={{ controller: localCandidateController.current!, dependencies: localCandidateDependencies, onReceipt: receiveLocalCandidateReceipt }} selection={{ controller: localSelectionController.current!, onReceipt: receiveLocalSelectionReceipt }} placement={{ controller: localPlacementController.current!, onReceipt: receiveLocalPlacementReceipt }} />
+                <CanvasHNWorkbenchDrawer
+                    open={hnWorkbenchOpen}
+                    canvasProjectId={projectId}
+                    reorder={localReorderController.current!}
+                    sequenceExport={localExportController.current!}
+                    onClose={() => setHnWorkbenchOpen(false)}
+                    onOpenNodePrepare={(nodeId) => {
+                        setHnWorkbenchOpen(false);
+                        setLocalPrepareNodeId(nodeId);
+                    }}
+                    onOpenNodeArchive={(nodeId) => {
+                        setHnWorkbenchOpen(false);
+                        setLocalArchiveNodeId(nodeId);
+                    }}
+                />
 
                 <Modal
                     title="截取音频"
@@ -4958,6 +4976,7 @@ function CanvasTopBar({
     onRedo,
     assistantCollapsed,
     onExpandAssistant,
+    onOpenHNWorkbench,
 }: {
     title: string;
     sidePanelOpen: boolean;
@@ -4979,6 +4998,7 @@ function CanvasTopBar({
     onRedo: () => void;
     assistantCollapsed: boolean;
     onExpandAssistant: () => void;
+    onOpenHNWorkbench?: () => void;
 }) {
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
@@ -5062,6 +5082,11 @@ function CanvasTopBar({
                 </div>
 
                 <div className="pointer-events-auto flex items-center gap-1.5">
+                    {onOpenHNWorkbench ? (
+                        <Button size="small" onClick={onOpenHNWorkbench} data-hn-workbench-trigger="1">
+                            短片工作台
+                        </Button>
+                    ) : null}
                     <UserStatusActions
                         variant="canvas"
                         accountOpen={accountOpen}
