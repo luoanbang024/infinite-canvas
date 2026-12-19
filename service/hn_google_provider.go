@@ -31,6 +31,10 @@ type HNGoogleProvider struct {
 	Config      HNGoogleConfig
 	TokenSource HNGoogleTokenSource
 
+	// Backend-only sanitized diagnostics from the most recent HTTP response (never exposed to browser).
+	LastHTTPStatus     int
+	LastSafeDiagnostic string
+
 	// Test-only seams; production callers leave these zero-valued.
 	baseURL     string
 	gcsBaseURL  string
@@ -77,6 +81,7 @@ func (p *HNGoogleProvider) httpClient(timeout time.Duration) (*http.Client, func
 		timeout = 45 * time.Second
 	}
 	tr := &http.Transport{
+		Proxy:                  http.ProxyFromEnvironment,
 		DisableKeepAlives:      true,
 		DialContext:            p.dialContext,
 		TLSClientConfig:        p.tlsConfig,
@@ -292,26 +297,56 @@ func (p *HNGoogleProvider) Submit(ctx context.Context, req HNVideoSubmitRequest)
 
 	resp, err := client.Do(httpReq)
 	if err != nil {
+		p.LastHTTPStatus = 0
+		p.LastSafeDiagnostic = "transport_error"
 		return SubmissionAcceptance{}, ErrHNProviderTransient
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return SubmissionAcceptance{}, ErrHNGoogleAuthFailed
-	}
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusAccepted {
-		return SubmissionAcceptance{}, ErrHNProviderTransient
-	}
+	p.LastHTTPStatus = resp.StatusCode
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, hnGoogleSubmitRespMaxBytes+1))
 	if err != nil || len(raw) > hnGoogleSubmitRespMaxBytes {
+		p.LastSafeDiagnostic = "response_read_or_size_limit"
 		return SubmissionAcceptance{}, ErrHNProviderProtocol
 	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		p.LastSafeDiagnostic = sanitizeGoogleErrorDiag(raw, token)
+		return SubmissionAcceptance{}, ErrHNGoogleAuthFailed
+	}
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusAccepted {
+		p.LastSafeDiagnostic = sanitizeGoogleErrorDiag(raw, token)
+		return SubmissionAcceptance{}, ErrHNProviderTransient
+	}
+	p.LastSafeDiagnostic = ""
 	id, err := parseGoogleInteractionID(raw)
 	if err != nil {
+		p.LastSafeDiagnostic = "invalid_interaction_id_shape"
 		return SubmissionAcceptance{}, err
 	}
 	return SubmissionAcceptance{ProviderTaskID: id}, nil
+}
+
+func sanitizeGoogleErrorDiag(raw []byte, token string) string {
+	var parsed struct {
+		Error *struct {
+			Code    int    `json:"code"`
+			Status  string `json:"status"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	msg := ""
+	if json.Unmarshal(raw, &parsed) == nil && parsed.Error != nil {
+		msg = fmt.Sprintf("code=%d status=%s message=%s", parsed.Error.Code, parsed.Error.Status, parsed.Error.Message)
+	} else {
+		msg = strings.TrimSpace(string(raw))
+	}
+	if token != "" {
+		msg = strings.ReplaceAll(msg, token, "[REDACTED]")
+	}
+	if len(msg) > 512 {
+		msg = msg[:512]
+	}
+	return msg
 }
 
 type hnGoogleOutputItem struct {
