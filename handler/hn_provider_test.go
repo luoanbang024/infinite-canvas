@@ -115,7 +115,7 @@ func TestHNProviderHandlersEndToEndAndSecurityBoundaries(t *testing.T) {
 	optGood.Header.Set("Access-Control-Request-Headers", "X-HN-Local-Request")
 	rec = httptest.NewRecorder()
 	HNProviderOptions(rec, optGood, true)
-	if rec.Code != http.StatusNoContent || rec.Header().Get("Access-Control-Allow-Headers") != "X-HN-Local-Request" {
+	if rec.Code != http.StatusNoContent || rec.Header().Get("Access-Control-Allow-Headers") != "X-HN-Local-Request, Range" {
 		t.Fatalf("unexpected GET OPTIONS response: code=%d headers=%v", rec.Code, rec.Header())
 	}
 

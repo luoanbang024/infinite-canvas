@@ -2,12 +2,16 @@ package router
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tigerowo/infinite-canvas/service"
 )
 
 func TestHNProviderRoutesLogSuppressionAndCORS(t *testing.T) {
@@ -90,5 +94,62 @@ func TestHNProviderRoutesLogSuppressionAndCORS(t *testing.T) {
 	}
 	if strings.Contains(logBuf.String(), "/workbench") {
 		t.Fatalf("workbench route must suppress Gin default logger, got log: %s", logBuf.String())
+	}
+
+	// 5. Media content routes: OPTIONS CORS allows Range header, GET returns 200, zero Gin access log.
+	mediaRoot := t.TempDir()
+	t.Setenv("HN_PROJECTS_ROOT", mediaRoot)
+	mediaProj := "proj-media-router"
+	gen, err := service.PrepareLocalGeneration(mediaRoot, mediaProj, service.HNGenerationPrepareInput{
+		NodeID:         "vid-r-1",
+		PromptSnapshot: "Router media test",
+		Model:          "gemini-omni-1.2-flash",
+		Parameters:     json.RawMessage(`{"size":"16:9","videoSeconds":"5","vquality":"720p"}`),
+		SourceBaseline: service.HNGenerationSourceBaseline,
+	})
+	if err != nil {
+		t.Fatalf("PrepareLocalGeneration: %v", err)
+	}
+	mp4 := []byte{
+		0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm',
+		0x00, 0x00, 0x00, 0x00, 'i', 's', 'o', 'm', 'm', 'p', '4', '2',
+	}
+	mp4Sum := sha256.Sum256(mp4)
+	arch, err := service.ArchiveLocalResult(mediaRoot, mediaProj, gen.GenerationID, "", "video/mp4", bytes.NewReader(mp4), int64(len(mp4)), hex.EncodeToString(mp4Sum[:]))
+	if err != nil {
+		t.Fatalf("ArchiveLocalResult: %v", err)
+	}
+	png := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3}
+	ref, err := service.SnapshotLocalReference(mediaRoot, mediaProj, "ref-r-1", "image/png", bytes.NewReader(png), int64(len(png)))
+	if err != nil {
+		t.Fatalf("SnapshotLocalReference: %v", err)
+	}
+
+	for _, path := range []string{
+		"/api/hn/projects/" + mediaProj + "/results/" + arch.ResultID + "/content",
+		"/api/hn/projects/" + mediaProj + "/references/" + ref.ID + "/content",
+	} {
+		mOpt := httptest.NewRequest(http.MethodOptions, "http://127.0.0.1:8080"+path, nil)
+		mOpt.RemoteAddr = "127.0.0.1:12345"
+		mOpt.Header.Set("Origin", "http://127.0.0.1:3000")
+		mOpt.Header.Set("Access-Control-Request-Method", http.MethodGet)
+		mOpt.Header.Set("Access-Control-Request-Headers", "X-HN-Local-Request, Range")
+		rec = httptest.NewRecorder()
+		r.ServeHTTP(rec, mOpt)
+		if rec.Code != http.StatusNoContent || rec.Header().Get("Access-Control-Allow-Headers") != "X-HN-Local-Request, Range" {
+			t.Fatalf("expected 204 + allow Range for OPTIONS %s, got %d headers=%v", path, rec.Code, rec.Header())
+		}
+
+		mGet := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080"+path, nil)
+		mGet.RemoteAddr = "127.0.0.1:12345"
+		mGet.Header.Set("X-HN-Local-Request", "1")
+		rec = httptest.NewRecorder()
+		r.ServeHTTP(rec, mGet)
+		if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("expected 200 + no-store + nosniff for GET %s, got %d headers=%v", path, rec.Code, rec.Header())
+		}
+	}
+	if strings.Contains(logBuf.String(), "/content") {
+		t.Fatalf("media content routes must suppress Gin default logger, got log: %s", logBuf.String())
 	}
 }

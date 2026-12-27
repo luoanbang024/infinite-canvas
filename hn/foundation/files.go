@@ -304,6 +304,13 @@ func (w *Workspace) completeArchive(j ArchiveJob) error {
 	r.ArchivedRelativePath = j.TargetRelativePath
 	r.SHA256 = j.ActualSHA256
 	r.ByteLength = j.ActualBytes
+	if j.ExpectedMime == "video/mp4" {
+		if path, pathErr := w.Resolve(j.TargetRelativePath); pathErr == nil {
+			if dur, probeErr := ProbeMP4DurationSeconds(path); probeErr == nil && dur != nil {
+				r.DurationSeconds = dur
+			}
+		}
+	}
 	r.UpdatedAt = j.CompletedAt
 	if err = put(tx, "archive_jobs", j.ID, j); err != nil {
 		return err

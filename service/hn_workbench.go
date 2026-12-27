@@ -1,9 +1,12 @@
 package service
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"os"
 	"sort"
+	"time"
 
 	"github.com/tigerowo/infinite-canvas/hn/foundation"
 )
@@ -46,17 +49,28 @@ type HNWorkbenchTaskBinding struct {
 }
 
 type HNWorkbenchResult struct {
-	ID                   string `json:"id"`
-	GenerationID         string `json:"generationId"`
-	TaskBindingID        string `json:"taskBindingId,omitempty"`
-	ResultKind           string `json:"resultKind"`
-	Status               string `json:"status"`
-	ArchiveJobID         string `json:"archiveJobId,omitempty"`
-	ArchivedRelativePath string `json:"archivedRelativePath,omitempty"`
-	SHA256               string `json:"sha256,omitempty"`
-	ByteLength           int64  `json:"byteLength"`
-	MimeType             string `json:"mimeType,omitempty"`
-	CreatedAt            string `json:"createdAt"`
+	ID                   string   `json:"id"`
+	GenerationID         string   `json:"generationId"`
+	TaskBindingID        string   `json:"taskBindingId,omitempty"`
+	ResultKind           string   `json:"resultKind"`
+	Status               string   `json:"status"`
+	ArchiveJobID         string   `json:"archiveJobId,omitempty"`
+	ArchivedRelativePath string   `json:"archivedRelativePath,omitempty"`
+	SHA256               string   `json:"sha256,omitempty"`
+	ByteLength           int64    `json:"byteLength"`
+	DurationSeconds      *float64 `json:"duration,omitempty"`
+	MimeType             string   `json:"mimeType,omitempty"`
+	CreatedAt            string   `json:"createdAt"`
+}
+
+type HNWorkbenchReference struct {
+	ID                 string `json:"id"`
+	LogicalReferenceID string `json:"logicalReferenceId"`
+	Kind               string `json:"kind"`
+	MimeType           string `json:"mimeType"`
+	ByteLength         int64  `json:"byteLength"`
+	SHA256             string `json:"sha256"`
+	CreatedAt          string `json:"createdAt"`
 }
 
 type HNWorkbenchCandidate struct {
@@ -92,6 +106,7 @@ type HNWorkbenchSnapshot struct {
 	Results      []HNWorkbenchResult       `json:"results"`
 	Candidates   []HNWorkbenchCandidate    `json:"candidates"`
 	MainSequence []HNWorkbenchSequenceItem `json:"mainSequence"`
+	References   []HNWorkbenchReference    `json:"references"`
 }
 
 func truncatePromptPreview(prompt string) string {
@@ -117,6 +132,7 @@ func GetHNWorkbenchSnapshot(root, projectID string) (HNWorkbenchSnapshot, error)
 		Results:      []HNWorkbenchResult{},
 		Candidates:   []HNWorkbenchCandidate{},
 		MainSequence: []HNWorkbenchSequenceItem{},
+		References:   []HNWorkbenchReference{},
 	}
 
 	w, err := foundation.OpenExisting(root, projectID, true)
@@ -233,6 +249,7 @@ func GetHNWorkbenchSnapshot(root, projectID string) (HNWorkbenchSnapshot, error)
 			ArchivedRelativePath: r.ArchivedRelativePath,
 			SHA256:               r.SHA256,
 			ByteLength:           r.ByteLength,
+			DurationSeconds:      r.DurationSeconds,
 			MimeType:             mimeByJob[r.ArchiveJobID],
 			CreatedAt:            r.CreatedAt,
 		})
@@ -280,6 +297,26 @@ func GetHNWorkbenchSnapshot(root, projectID string) (HNWorkbenchSnapshot, error)
 		})
 	}
 
+	refRows, err := w.List("reference_versions")
+	if err != nil {
+		return HNWorkbenchSnapshot{}, err
+	}
+	for _, raw := range refRows {
+		var ref foundation.ReferenceVersion
+		if json.Unmarshal(raw, &ref) != nil || ref.ProjectID != projectID {
+			continue
+		}
+		snap.References = append(snap.References, HNWorkbenchReference{
+			ID:                 ref.ID,
+			LogicalReferenceID: ref.LogicalReferenceID,
+			Kind:               ref.Kind,
+			MimeType:           ref.MimeType,
+			ByteLength:         ref.ByteLength,
+			SHA256:             ref.SHA256,
+			CreatedAt:          ref.CreatedAt,
+		})
+	}
+
 	sort.Slice(snap.Shots, func(i, j int) bool {
 		if snap.Shots[i].CreatedAt != snap.Shots[j].CreatedAt {
 			return snap.Shots[i].CreatedAt > snap.Shots[j].CreatedAt
@@ -316,6 +353,147 @@ func GetHNWorkbenchSnapshot(root, projectID string) (HNWorkbenchSnapshot, error)
 		}
 		return snap.MainSequence[i].ID < snap.MainSequence[j].ID
 	})
+	sort.Slice(snap.References, func(i, j int) bool {
+		if snap.References[i].CreatedAt != snap.References[j].CreatedAt {
+			return snap.References[i].CreatedAt > snap.References[j].CreatedAt
+		}
+		return snap.References[i].ID < snap.References[j].ID
+	})
 
 	return snap, nil
+}
+
+func isAllowedHNVideoMime(mimeType string) bool {
+	return mimeType == "video/mp4" || mimeType == "video/webm"
+}
+
+func isAllowedHNImageMime(mimeType string) bool {
+	switch mimeType {
+	case "image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp", "image/x-icon":
+		return true
+	default:
+		return false
+	}
+}
+
+func openVerifiedHNMediaFile(w *foundation.Workspace, relativePath string, expectedSize int64) (*os.File, int64, time.Time, error) {
+	if relativePath == "" || expectedSize <= 0 {
+		return nil, 0, time.Time{}, ErrHNProviderNotFound
+	}
+	path, err := w.Resolve(relativePath)
+	if err != nil {
+		return nil, 0, time.Time{}, foundation.ErrPlacementIntegrity
+	}
+	linfo, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, 0, time.Time{}, ErrHNProviderNotFound
+		}
+		return nil, 0, time.Time{}, foundation.ErrPlacementIntegrity
+	}
+	if !linfo.Mode().IsRegular() || linfo.Size() != expectedSize {
+		return nil, 0, time.Time{}, foundation.ErrPlacementIntegrity
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, 0, time.Time{}, ErrHNProviderNotFound
+		}
+		return nil, 0, time.Time{}, foundation.ErrPlacementIntegrity
+	}
+	finfo, err := f.Stat()
+	if err != nil || !finfo.Mode().IsRegular() || finfo.Size() != expectedSize || !os.SameFile(linfo, finfo) {
+		f.Close()
+		return nil, 0, time.Time{}, foundation.ErrPlacementIntegrity
+	}
+	return f, finfo.Size(), finfo.ModTime(), nil
+}
+
+// OpenHNArchivedResultMedia resolves and opens a verified archived video file strictly read-only.
+// Never creates directories or reconciles SUBMITTING generations.
+func OpenHNArchivedResultMedia(root, projectID, resultID string) (file *os.File, size int64, modTime time.Time, mimeType string, err error) {
+	if !validHNReferenceName(projectID) || !validHNReferenceName(resultID) {
+		return nil, 0, time.Time{}, "", ErrHNProviderPreflight
+	}
+	w, err := foundation.OpenExisting(root, projectID, true)
+	if err != nil {
+		if errors.Is(err, foundation.ErrPlacementUnavailable) {
+			return nil, 0, time.Time{}, "", ErrHNProviderNotFound
+		}
+		return nil, 0, time.Time{}, "", err
+	}
+	defer w.Close()
+
+	rawResult, err := w.Read("results", resultID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, 0, time.Time{}, "", ErrHNProviderNotFound
+		}
+		return nil, 0, time.Time{}, "", err
+	}
+	var res foundation.Result
+	if err = json.Unmarshal(rawResult, &res); err != nil {
+		return nil, 0, time.Time{}, "", foundation.ErrPlacementIntegrity
+	}
+	if res.ProjectID != projectID || res.Status != "ARCHIVED" || res.ArchivedRelativePath == "" || res.ArchiveJobID == "" || res.ByteLength <= 0 {
+		return nil, 0, time.Time{}, "", ErrHNProviderNotFound
+	}
+
+	rawJob, err := w.Read("archive_jobs", res.ArchiveJobID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, 0, time.Time{}, "", ErrHNProviderNotFound
+		}
+		return nil, 0, time.Time{}, "", err
+	}
+	var job foundation.ArchiveJob
+	if err = json.Unmarshal(rawJob, &job); err != nil {
+		return nil, 0, time.Time{}, "", foundation.ErrPlacementIntegrity
+	}
+	if job.ProjectID != projectID || job.ResultID != res.ID || !isAllowedHNVideoMime(job.ExpectedMime) {
+		return nil, 0, time.Time{}, "", ErrHNProviderNotFound
+	}
+
+	f, fsize, fmod, err := openVerifiedHNMediaFile(w, res.ArchivedRelativePath, res.ByteLength)
+	if err != nil {
+		return nil, 0, time.Time{}, "", err
+	}
+	return f, fsize, fmod, job.ExpectedMime, nil
+}
+
+// OpenHNReferenceImageMedia resolves and opens a frozen image reference file strictly read-only.
+// Never creates directories or reconciles SUBMITTING generations.
+func OpenHNReferenceImageMedia(root, projectID, referenceID string) (file *os.File, size int64, modTime time.Time, mimeType string, err error) {
+	if !validHNReferenceName(projectID) || !validHNReferenceName(referenceID) {
+		return nil, 0, time.Time{}, "", ErrHNProviderPreflight
+	}
+	w, err := foundation.OpenExisting(root, projectID, true)
+	if err != nil {
+		if errors.Is(err, foundation.ErrPlacementUnavailable) {
+			return nil, 0, time.Time{}, "", ErrHNProviderNotFound
+		}
+		return nil, 0, time.Time{}, "", err
+	}
+	defer w.Close()
+
+	rawRef, err := w.Read("reference_versions", referenceID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, 0, time.Time{}, "", ErrHNProviderNotFound
+		}
+		return nil, 0, time.Time{}, "", err
+	}
+	var ref foundation.ReferenceVersion
+	if err = json.Unmarshal(rawRef, &ref); err != nil {
+		return nil, 0, time.Time{}, "", foundation.ErrPlacementIntegrity
+	}
+	if ref.ProjectID != projectID || ref.Kind != "image" || !isAllowedHNImageMime(ref.MimeType) || ref.RelativePath == "" || ref.ByteLength <= 0 {
+		return nil, 0, time.Time{}, "", ErrHNProviderNotFound
+	}
+
+	f, fsize, fmod, err := openVerifiedHNMediaFile(w, ref.RelativePath, ref.ByteLength)
+	if err != nil {
+		return nil, 0, time.Time{}, "", err
+	}
+	return f, fsize, fmod, ref.MimeType, nil
 }

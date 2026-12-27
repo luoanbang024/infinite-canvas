@@ -86,8 +86,8 @@ func HNProviderOptions(w http.ResponseWriter, r *http.Request, readOnly bool) {
 	allowHeaderValue := "Content-Type, X-HN-Local-Request"
 	if readOnly {
 		allowedMethod = http.MethodGet
-		allowedHeaders = map[string]bool{"x-hn-local-request": true}
-		allowHeaderValue = "X-HN-Local-Request"
+		allowedHeaders = map[string]bool{"x-hn-local-request": true, "range": true}
+		allowHeaderValue = "X-HN-Local-Request, Range"
 	}
 	if r.Header.Get("Access-Control-Request-Method") != allowedMethod {
 		FailWithStatus(w, http.StatusForbidden, "HN Provider 接口只接受预期方法")

@@ -48,6 +48,17 @@ export type HNWorkbenchResult = {
     sha256?: string;
     byteLength: number;
     mimeType?: string;
+    duration?: number;
+    createdAt: string;
+};
+
+export type HNWorkbenchReference = {
+    id: string;
+    logicalReferenceId: string;
+    kind: string;
+    mimeType: string;
+    byteLength: number;
+    sha256: string;
     createdAt: string;
 };
 
@@ -82,6 +93,7 @@ export type HNWorkbenchSnapshot = {
     results: HNWorkbenchResult[];
     candidates: HNWorkbenchCandidate[];
     mainSequence: HNWorkbenchSequenceItem[];
+    references: HNWorkbenchReference[];
 };
 
 type Dependencies = { request?: typeof fetch };
@@ -103,6 +115,13 @@ function readOptionalString(obj: Record<string, unknown>, key: string): { ok: tr
     const v = obj[key];
     if (v === undefined) return { ok: true };
     if (typeof v === "string") return { ok: true, value: v };
+    return { ok: false };
+}
+
+function readOptionalNonNegFiniteNumber(obj: Record<string, unknown>, key: string): { ok: true; value?: number } | { ok: false } {
+    const v = obj[key];
+    if (v === undefined) return { ok: true };
+    if (typeof v === "number" && Number.isFinite(v) && v >= 0) return { ok: true, value: v };
     return { ok: false };
 }
 
@@ -223,6 +242,7 @@ function validateResult(raw: unknown): HNWorkbenchResult | null {
     const archivedRelativePath = readOptionalString(raw, "archivedRelativePath");
     const sha256 = readOptionalString(raw, "sha256");
     const mimeType = readOptionalString(raw, "mimeType");
+    const duration = readOptionalNonNegFiniteNumber(raw, "duration");
     if (
         id === null ||
         generationId === null ||
@@ -234,7 +254,8 @@ function validateResult(raw: unknown): HNWorkbenchResult | null {
         !archiveJobId.ok ||
         !archivedRelativePath.ok ||
         !sha256.ok ||
-        !mimeType.ok
+        !mimeType.ok ||
+        !duration.ok
     ) {
         return null;
     }
@@ -249,6 +270,37 @@ function validateResult(raw: unknown): HNWorkbenchResult | null {
         ...(sha256.value !== undefined ? { sha256: sha256.value } : {}),
         byteLength: raw.byteLength,
         ...(mimeType.value !== undefined ? { mimeType: mimeType.value } : {}),
+        ...(duration.value !== undefined ? { duration: duration.value } : {}),
+        createdAt,
+    };
+}
+
+function validateReference(raw: unknown): HNWorkbenchReference | null {
+    if (!isRecord(raw)) return null;
+    const id = readRequiredString(raw, "id");
+    const logicalReferenceId = readRequiredString(raw, "logicalReferenceId");
+    const kind = readRequiredString(raw, "kind");
+    const mimeType = readRequiredString(raw, "mimeType");
+    const sha256 = readRequiredString(raw, "sha256");
+    const createdAt = readRequiredString(raw, "createdAt");
+    if (
+        id === null ||
+        logicalReferenceId === null ||
+        kind === null ||
+        mimeType === null ||
+        sha256 === null ||
+        createdAt === null ||
+        !isNonNegSafeInt(raw.byteLength)
+    ) {
+        return null;
+    }
+    return {
+        id,
+        logicalReferenceId,
+        kind,
+        mimeType,
+        byteLength: raw.byteLength,
+        sha256,
         createdAt,
     };
 }
@@ -343,6 +395,30 @@ async function parseJSONObject(response: Response, fallback: string): Promise<Re
     return parsed;
 }
 
+const ALLOWED_RESULT_MEDIA_TYPES = new Set(["video/mp4", "video/webm"]);
+const ALLOWED_REFERENCE_MEDIA_TYPES = new Set([
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "image/gif",
+    "image/bmp",
+    "image/x-icon",
+]);
+
+function normalizeMimeType(header: string | null): string {
+    return (header ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+}
+
+async function resolveLocalBackendBase(request: typeof fetch): Promise<string> {
+    const discovery = await request("/api/hn/local-endpoint", { credentials: "omit", cache: "no-store" });
+    const endpoint = await parseJSONObject(discovery, "无法获取本机 HN 后端地址");
+    const epData = isRecord(endpoint.data) ? endpoint.data : null;
+    if (!discovery.ok || endpoint.code !== 0 || !epData || typeof epData.url !== "string") {
+        throw new Error("无法获取本机 HN 后端地址");
+    }
+    return localBackendURL(epData.url);
+}
+
 export async function fetchHNWorkbenchSnapshot(
     input: { projectId: string },
     { request = fetch }: Dependencies = {}
@@ -350,13 +426,7 @@ export async function fetchHNWorkbenchSnapshot(
     if (!isHNProjectId(input.projectId)) {
         throw new Error("HN 项目标识无效");
     }
-    const discovery = await request("/api/hn/local-endpoint", { credentials: "omit", cache: "no-store" });
-    const endpoint = await parseJSONObject(discovery, "无法获取本机 HN 后端地址");
-    const epData = isRecord(endpoint.data) ? endpoint.data : null;
-    if (!discovery.ok || endpoint.code !== 0 || !epData || typeof epData.url !== "string") {
-        throw new Error("无法获取本机 HN 后端地址");
-    }
-    const base = localBackendURL(epData.url);
+    const base = await resolveLocalBackendBase(request);
     const response = await request(`${base}/api/hn/projects/${encodeURIComponent(input.projectId)}/workbench`, {
         method: "GET",
         credentials: "omit",
@@ -375,6 +445,7 @@ export async function fetchHNWorkbenchSnapshot(
     const results = validateArray(d.results, validateResult);
     const candidates = validateArray(d.candidates, validateCandidate);
     const mainSequence = validateArray(d.mainSequence, validateSequenceItem);
+    const references = validateArray(d.references, validateReference);
     if (
         d.projectId !== input.projectId ||
         typeof d.exists !== "boolean" ||
@@ -383,7 +454,8 @@ export async function fetchHNWorkbenchSnapshot(
         !taskBindings ||
         !results ||
         !candidates ||
-        !mainSequence
+        !mainSequence ||
+        !references
     ) {
         throw new Error("HN 工作台快照结构无效");
     }
@@ -396,5 +468,60 @@ export async function fetchHNWorkbenchSnapshot(
         results,
         candidates,
         mainSequence,
+        references,
     };
+}
+
+export async function fetchHNResultMediaBlob(
+    input: { projectId: string; resultId: string },
+    { request = fetch }: Dependencies = {}
+): Promise<Blob> {
+    if (!isHNProjectId(input.projectId) || !isHNProjectId(input.resultId)) {
+        throw new Error("HN 媒体标识无效");
+    }
+    const base = await resolveLocalBackendBase(request);
+    const response = await request(
+        `${base}/api/hn/projects/${encodeURIComponent(input.projectId)}/results/${encodeURIComponent(input.resultId)}/content`,
+        {
+            method: "GET",
+            credentials: "omit",
+            cache: "no-store",
+            headers: { "X-HN-Local-Request": "1" },
+        }
+    );
+    if (!response.ok) {
+        throw new Error(`无法读取归档视频内容 (${response.status})`);
+    }
+    const mime = normalizeMimeType(response.headers.get("content-type"));
+    if (!ALLOWED_RESULT_MEDIA_TYPES.has(mime)) {
+        throw new Error(`不支持的归档视频格式 (${mime || "unknown"})`);
+    }
+    return await response.blob();
+}
+
+export async function fetchHNReferenceMediaBlob(
+    input: { projectId: string; referenceId: string },
+    { request = fetch }: Dependencies = {}
+): Promise<Blob> {
+    if (!isHNProjectId(input.projectId) || !isHNProjectId(input.referenceId)) {
+        throw new Error("HN 参考图标识无效");
+    }
+    const base = await resolveLocalBackendBase(request);
+    const response = await request(
+        `${base}/api/hn/projects/${encodeURIComponent(input.projectId)}/references/${encodeURIComponent(input.referenceId)}/content`,
+        {
+            method: "GET",
+            credentials: "omit",
+            cache: "no-store",
+            headers: { "X-HN-Local-Request": "1" },
+        }
+    );
+    if (!response.ok) {
+        throw new Error(`无法读取参考图内容 (${response.status})`);
+    }
+    const mime = normalizeMimeType(response.headers.get("content-type"));
+    if (!ALLOWED_REFERENCE_MEDIA_TYPES.has(mime)) {
+        throw new Error(`不支持的参考图格式 (${mime || "unknown"})`);
+    }
+    return await response.blob();
 }

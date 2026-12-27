@@ -8,6 +8,8 @@ import { CanvasHNGoogleGenerateSection } from "./canvas-hn-google-generate-secti
 import { CanvasHNLocalExportSection, CanvasHNLocalReorderSection, type ExportSectionProps, type ReorderSectionProps } from "./canvas-hn-local-sequence-section";
 import { HNLocalSequenceReorderController, HN_REORDER_CONFIRMATION, HN_REORDER_CONTINUATION } from "./hn-local-canvas-sequence-reorder";
 import { HNLocalSequenceExportController, HN_EXPORT_CONFIRMATION, HN_EXPORT_CONTINUATION } from "./hn-local-canvas-sequence-export";
+import { computeMainSequenceDuration, formatHNDuration, HNShotTakeComparePanel } from "./canvas-hn-workbench-media";
+import { HNProjectReferenceLibrary } from "./canvas-hn-reference-library";
 
 export function HNWorkbenchOverviewPanel({
     hnProjectId,
@@ -35,6 +37,7 @@ export function HNWorkbenchOverviewPanel({
     panelActive?: boolean;
 }) {
     const archivedCount = snapshot?.results.filter((r) => r.status === "ARCHIVED").length ?? 0;
+    const totalSequenceDuration = formatHNDuration(computeMainSequenceDuration(snapshot));
     const selectedGen = snapshot?.generations.find((g) => g.id === selectedGenerationId) ?? snapshot?.generations[0] ?? null;
 
     return (
@@ -68,12 +71,12 @@ export function HNWorkbenchOverviewPanel({
                     <div className="opacity-70">已归档</div>
                 </div>
                 <div className="rounded border p-2">
-                    <div className="font-semibold">{snapshot?.candidates.length ?? 0}</div>
-                    <div className="opacity-70">候选</div>
-                </div>
-                <div className="rounded border p-2">
                     <div className="font-semibold">{snapshot?.mainSequence.length ?? 0}</div>
                     <div className="opacity-70">主序列</div>
+                </div>
+                <div className="rounded border p-2">
+                    <div className="font-semibold">{totalSequenceDuration}</div>
+                    <div className="opacity-70">主序列总时长</div>
                 </div>
             </div>
 
@@ -126,6 +129,15 @@ export function HNWorkbenchOverviewPanel({
                             );
                         })}
                     </div>
+
+                    {hnProjectId ? (
+                        <HNShotTakeComparePanel
+                            hnProjectId={hnProjectId}
+                            snapshot={snapshot}
+                            request={request}
+                            onChanged={onRefresh}
+                        />
+                    ) : null}
 
                     {panelActive && hnProjectId && selectedGen ? (
                         <CanvasHNGoogleGenerateSection
@@ -334,7 +346,7 @@ export function CanvasHNWorkbenchDrawer({
                 items={[
                     {
                         key: "overview",
-                        label: "镜头与云端生成",
+                        label: "镜头与成片挑选",
                         children: (
                             <HNWorkbenchOverviewPanel
                                 hnProjectId={hnProjectId}
@@ -350,6 +362,21 @@ export function CanvasHNWorkbenchDrawer({
                                 panelActive={open}
                             />
                         ),
+                    },
+                    {
+                        key: "references",
+                        label: "角色与参考库",
+                        children:
+                            open && hnProjectId ? (
+                                <HNProjectReferenceLibrary
+                                    hnProjectId={hnProjectId}
+                                    references={activeSnapshot?.references ?? []}
+                                    onRefresh={() => void loadOverview(canvasProjectId)}
+                                    request={request}
+                                />
+                            ) : (
+                                <p className="text-xs opacity-70">正在加载项目标识…</p>
+                            ),
                     },
                     {
                         key: "reorder",

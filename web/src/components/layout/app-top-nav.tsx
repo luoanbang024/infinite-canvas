@@ -1,6 +1,7 @@
 "use client";
 
-import { Menu } from "lucide-react";
+import { Dropdown } from "antd";
+import { ChevronDown, Menu } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -11,12 +12,17 @@ import { UserStatusActions } from "@/components/layout/user-status-actions";
 import { cn } from "@/lib/utils";
 import { useState } from "react";
 
+const PRIMARY_NAV_SLUGS = new Set<NavigationToolSlug>(["canvas", "assets"]);
+
 export function AppTopNav() {
     const pathname = usePathname();
     const [mobileNavOpen, setMobileNavOpen] = useState(false);
     const hideHeader = /^\/canvas\/[^/]+/.test(pathname);
     const slug = pathname.split("/").filter(Boolean)[0];
     const activeToolSlug = navigationTools.some((tool) => tool.slug === slug) ? (slug as NavigationToolSlug) : undefined;
+    const primaryTools = navigationTools.filter((tool) => PRIMARY_NAV_SLUGS.has(tool.slug));
+    const secondaryTools = navigationTools.filter((tool) => !PRIMARY_NAV_SLUGS.has(tool.slug));
+    const secondaryActive = Boolean(activeToolSlug && secondaryTools.some((tool) => tool.slug === activeToolSlug));
 
     return (
         <>
@@ -46,7 +52,7 @@ export function AppTopNav() {
                             </button>
 
                             <nav className="hide-scrollbar ml-8 hidden h-16 min-w-0 items-center gap-7 overflow-x-auto md:flex">
-                                {navigationTools.map((tool) => {
+                                {primaryTools.map((tool) => {
                                     const Icon = tool.icon;
                                     const active = tool.slug === activeToolSlug;
                                     return (
@@ -65,6 +71,40 @@ export function AppTopNav() {
                                         </Link>
                                     );
                                 })}
+
+                                {secondaryTools.length > 0 ? (
+                                    <Dropdown
+                                        trigger={["click"]}
+                                        menu={{
+                                            selectedKeys: activeToolSlug ? [activeToolSlug] : [],
+                                            items: secondaryTools.map((tool) => {
+                                                const Icon = tool.icon;
+                                                return {
+                                                    key: tool.slug,
+                                                    label: (
+                                                        <Link href={`/${tool.slug}`} className="flex items-center gap-2">
+                                                            <Icon className="size-4" />
+                                                            <span>{tool.label}</span>
+                                                        </Link>
+                                                    ),
+                                                };
+                                            }),
+                                        }}
+                                    >
+                                        <button
+                                            type="button"
+                                            className={cn(
+                                                "relative flex h-16 shrink-0 cursor-pointer items-center gap-1 text-sm leading-6 transition after:absolute after:inset-x-0 after:bottom-0 after:h-px",
+                                                secondaryActive
+                                                    ? "font-medium text-stone-950 after:bg-stone-950 dark:text-stone-100 dark:after:bg-stone-100"
+                                                    : "text-stone-500 after:bg-transparent hover:text-stone-950 dark:text-stone-400 dark:hover:text-stone-100",
+                                            )}
+                                        >
+                                            <span>更多工具</span>
+                                            <ChevronDown className="size-3.5 opacity-75" />
+                                        </button>
+                                    </Dropdown>
+                                ) : null}
                             </nav>
                         </div>
 

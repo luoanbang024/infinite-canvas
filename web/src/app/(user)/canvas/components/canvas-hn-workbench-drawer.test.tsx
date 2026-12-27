@@ -16,6 +16,7 @@ test("HNWorkbenchOverviewPanel renders empty state and populated multi-shot snap
                 results: [],
                 candidates: [],
                 mainSequence: [],
+                references: [],
             }}
             loading={false}
             error={null}
@@ -60,11 +61,13 @@ test("HNWorkbenchOverviewPanel renders empty state and populated multi-shot snap
                         sha256: "c".repeat(64),
                         byteLength: 8192,
                         mimeType: "video/mp4",
+                        duration: 5.5,
                         createdAt: "2026-12-19T14:01:00Z",
                     },
                 ],
                 candidates: [{ id: "cand-1", shotId: "shot-1", generationId: "gen-000000000001", resultId: "res-1", availabilityStatus: "ARCHIVED", selected: true, createdAt: "2026-12-19T14:02:00Z" }],
                 mainSequence: [{ id: "seq-1", sequenceId: "main", orderIndex: 0, shotId: "shot-1", candidateId: "cand-1", resultId: "res-1", createdAt: "2026-12-19T14:03:00Z", updatedAt: "2026-12-19T14:03:00Z" }],
+                references: [],
             }}
             loading={false}
             error={null}
@@ -76,6 +79,9 @@ test("HNWorkbenchOverviewPanel renders empty state and populated multi-shot snap
     assert.ok(populatedHtml.includes("Dawn over pine forest"));
     assert.ok(populatedHtml.includes("gemini-omni-1.2-flash"));
     assert.ok(populatedHtml.includes("已归档"));
+    assert.ok(populatedHtml.includes("主序列总时长"));
+    assert.ok(populatedHtml.includes("5.5s"));
+    assert.ok(populatedHtml.includes('data-hn-shot-compare="1"'));
     assert.ok(populatedHtml.includes("c".repeat(12)));
     assert.ok(populatedHtml.includes('data-hn-provider-panel="google"'));
     assert.equal(/apiKey|Authorization|ya29\.|sk-/.test(populatedHtml), false);
@@ -104,6 +110,7 @@ test("HNWorkbenchOverviewPanel renders empty state and populated multi-shot snap
                 results: [],
                 candidates: [],
                 mainSequence: [],
+                references: [],
             }}
             loading={false}
             error={null}

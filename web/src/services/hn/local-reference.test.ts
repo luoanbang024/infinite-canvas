@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { freezeLocalReference, isHNProjectId, localBackendURL, logicalReferenceId, type LocalReferenceVersion } from "./local-reference";
+import {
+    freezeLocalReference,
+    freezeLocalReferenceBlob,
+    isAllowedReferenceImageMime,
+    isHNProjectId,
+    localBackendURL,
+    logicalReferenceId,
+    sanitizeReferenceFilename,
+    type LocalReferenceVersion,
+} from "./local-reference";
 import { POST as proxyPost } from "../../app/api/[...path]/route";
 
 test("reference identity is stable, source/project separated, safe and unambiguous", async () => {
@@ -65,4 +74,52 @@ test("generic Next proxy cannot convert HN writes into trusted loopback requests
     const response = await proxyPost({} as Parameters<typeof proxyPost>[0], { params: Promise.resolve({ path: ["hn", "projects", "canvas-a", "references"] }) });
     assert.equal(response.status, 403);
     assert.equal((await response.json()).code, 1);
+});
+
+test("freezeLocalReferenceBlob enforces MIME allowlist, size limit, safe filename, no-store, and non-JSON error handling", async () => {
+    assert.equal(isAllowedReferenceImageMime("image/png; charset=binary"), true);
+    assert.equal(isAllowedReferenceImageMime("image/svg+xml"), false);
+    assert.equal(isAllowedReferenceImageMime(""), false);
+    assert.equal(sanitizeReferenceFilename("hero-01.png"), "hero-01.png");
+    assert.equal(sanitizeReferenceFilename("../evil\".png"), "reference-image.bin");
+    assert.equal(sanitizeReferenceFilename(".."), "reference-image.bin");
+
+    let calls = 0;
+    const rejectFetch = (async () => { calls++; throw new Error("unexpected network"); }) as typeof fetch;
+    await assert.rejects(() => freezeLocalReferenceBlob({ projectId: "canvas-a", logicalReferenceId: "ref-1", blob: new Blob(["x"], { type: "image/svg+xml" }) }, { request: rejectFetch }), /不支持/);
+    await assert.rejects(() => freezeLocalReferenceBlob({ projectId: "canvas-a", logicalReferenceId: "ref-1", blob: new Blob(["x"], { type: "" }) }, { request: rejectFetch }), /不支持/);
+    await assert.rejects(() => freezeLocalReferenceBlob({ projectId: "canvas-a", logicalReferenceId: "../bad", blob: new Blob(["x"], { type: "image/png" }) }, { request: rejectFetch }), /无效/);
+    await assert.rejects(() => freezeLocalReferenceBlob({ projectId: "canvas-a", logicalReferenceId: "ref-1", blob: new Blob([new Uint8Array(16 * 1024 * 1024 + 1)], { type: "image/png" }) }, { request: rejectFetch }), /16 MiB/);
+    assert.equal(calls, 0);
+
+    const expected = { id: "refv-1", projectId: "canvas-a", logicalReferenceId: "tailframe-res-1", sha256: "b".repeat(64) } as LocalReferenceVersion;
+    const okRequest = (async (url, init) => {
+        if (String(url) === "/api/hn/local-endpoint") {
+            return Response.json({ code: 0, data: { url: "http://127.0.0.1:8083" } });
+        }
+        assert.equal(init?.method, "POST");
+        assert.equal(init?.credentials, "omit");
+        assert.equal(init?.cache, "no-store");
+        assert.deepEqual(init?.headers, { "X-HN-Local-Request": "1" });
+        const form = init?.body as FormData;
+        assert.equal(form.get("logicalReferenceId"), "tailframe-res-1");
+        assert.equal((form.get("file") as File).name, "reference-image.bin");
+        return Response.json({ code: 0, data: expected });
+    }) as typeof fetch;
+    const saved = await freezeLocalReferenceBlob(
+        { projectId: "canvas-a", logicalReferenceId: "tailframe-res-1", blob: new Blob(["png"], { type: "image/png" }), filename: "../bad\"name.png" },
+        { request: okRequest }
+    );
+    assert.deepEqual(saved, expected);
+
+    const nonJsonRequest = (async (url) => {
+        if (String(url) === "/api/hn/local-endpoint") {
+            return Response.json({ code: 0, data: { url: "http://127.0.0.1:8083" } });
+        }
+        return new Response("<html>502</html>", { status: 502 });
+    }) as typeof fetch;
+    await assert.rejects(
+        () => freezeLocalReferenceBlob({ projectId: "canvas-a", logicalReferenceId: "ref-1", blob: new Blob(["png"], { type: "image/png" }) }, { request: nonJsonRequest }),
+        /格式无效/
+    );
 });

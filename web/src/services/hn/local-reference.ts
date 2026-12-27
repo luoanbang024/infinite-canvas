@@ -56,3 +56,71 @@ export async function freezeLocalReference(source: ReferenceSource, { readBlob, 
     if (!response.ok || payload.code !== 0 || !payload.data) throw new Error(payload.msg || "本地参考冻结失败");
     return payload.data;
 }
+
+export const ALLOWED_REFERENCE_IMAGE_MIMES = new Set([
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "image/gif",
+    "image/bmp",
+    "image/x-icon",
+]);
+
+export function normalizeReferenceMime(value?: string | null): string {
+    return (value ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+}
+
+export function isAllowedReferenceImageMime(value?: string | null): boolean {
+    return ALLOWED_REFERENCE_IMAGE_MIMES.has(normalizeReferenceMime(value));
+}
+
+export function sanitizeReferenceFilename(name?: string): string {
+    if (!name || name === "." || name === ".." || name.includes("..")) {
+        return "reference-image.bin";
+    }
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name)) {
+        return "reference-image.bin";
+    }
+    return name;
+}
+
+export async function freezeLocalReferenceBlob(
+    input: { projectId: string; logicalReferenceId: string; blob: Blob; filename?: string },
+    { request = fetch }: { request?: typeof fetch } = {}
+): Promise<LocalReferenceVersion> {
+    if (!isHNProjectId(input.projectId)) throw new Error("项目标识不兼容；需审核 ID 映射");
+    if (!isHNProjectId(input.logicalReferenceId)) throw new Error("参考逻辑标识无效");
+    if (!input.blob || input.blob.size === 0) throw new Error("参考图片已丢失或为空");
+    if (input.blob.size > 16 * 1024 * 1024) throw new Error("参考图片超过 16 MiB 限制");
+    if (!isAllowedReferenceImageMime(input.blob.type)) {
+        throw new Error(`不支持的参考图片格式 (${normalizeReferenceMime(input.blob.type) || "unknown"})`);
+    }
+    const discovery = await request("/api/hn/local-endpoint", { credentials: "omit", cache: "no-store" });
+    let endpoint: { code?: number; data?: { url?: string } };
+    try {
+        endpoint = await discovery.json() as { code?: number; data?: { url?: string } };
+    } catch {
+        throw new Error("HN 参考冻结需要本机后端地址");
+    }
+    if (!discovery.ok || endpoint.code !== 0 || !endpoint.data?.url) throw new Error("HN 参考冻结需要本机后端地址");
+    const base = localBackendURL(endpoint.data.url);
+    const body = new FormData();
+    body.append("file", input.blob, sanitizeReferenceFilename(input.filename));
+    body.append("logicalReferenceId", input.logicalReferenceId);
+    body.append("kind", "image");
+    const response = await request(`${base}/api/hn/projects/${encodeURIComponent(input.projectId)}/references`, {
+        method: "POST",
+        credentials: "omit",
+        cache: "no-store",
+        headers: { "X-HN-Local-Request": "1" },
+        body,
+    });
+    let payload: { code?: number; data?: LocalReferenceVersion; msg?: string };
+    try {
+        payload = await response.json() as { code?: number; data?: LocalReferenceVersion; msg?: string };
+    } catch {
+        throw new Error(`本地参考冻结响应格式无效 (${response.status})`);
+    }
+    if (!response.ok || payload.code !== 0 || !payload.data) throw new Error(payload.msg || "本地参考冻结失败");
+    return payload.data;
+}
