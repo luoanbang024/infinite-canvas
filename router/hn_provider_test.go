@@ -152,4 +152,69 @@ func TestHNProviderRoutesLogSuppressionAndCORS(t *testing.T) {
 	if strings.Contains(logBuf.String(), "/content") {
 		t.Fatalf("media content routes must suppress Gin default logger, got log: %s", logBuf.String())
 	}
+
+	// 6. Handoff routes: OPTIONS CORS (GET/POST/Range) + GET list + POST empty 409 + zero Gin access log.
+	hoOptGet := httptest.NewRequest(http.MethodOptions, "http://127.0.0.1:8080/api/hn/projects/"+mediaProj+"/handoffs", nil)
+	hoOptGet.RemoteAddr = "127.0.0.1:12345"
+	hoOptGet.Header.Set("Origin", "http://127.0.0.1:3000")
+	hoOptGet.Header.Set("Access-Control-Request-Method", http.MethodGet)
+	hoOptGet.Header.Set("Access-Control-Request-Headers", "X-HN-Local-Request")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, hoOptGet)
+	if rec.Code != http.StatusNoContent || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("expected 204 for handoffs OPTIONS GET, got %d headers=%v", rec.Code, rec.Header())
+	}
+
+	hoOptPost := httptest.NewRequest(http.MethodOptions, "http://127.0.0.1:8080/api/hn/projects/"+mediaProj+"/handoffs/jianying-draft", nil)
+	hoOptPost.RemoteAddr = "127.0.0.1:12345"
+	hoOptPost.Header.Set("Origin", "http://127.0.0.1:3000")
+	hoOptPost.Header.Set("Access-Control-Request-Method", http.MethodPost)
+	hoOptPost.Header.Set("Access-Control-Request-Headers", "Content-Type, X-HN-Local-Request")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, hoOptPost)
+	if rec.Code != http.StatusNoContent || rec.Header().Get("Access-Control-Allow-Methods") != http.MethodPost {
+		t.Fatalf("expected 204 for jianying-draft OPTIONS POST, got %d headers=%v", rec.Code, rec.Header())
+	}
+
+	hoOptRC := httptest.NewRequest(http.MethodOptions, "http://127.0.0.1:8080/api/hn/projects/"+mediaProj+"/handoffs/h-1/rough-cut", nil)
+	hoOptRC.RemoteAddr = "127.0.0.1:12345"
+	hoOptRC.Header.Set("Origin", "http://127.0.0.1:3000")
+	hoOptRC.Header.Set("Access-Control-Request-Method", http.MethodGet)
+	hoOptRC.Header.Set("Access-Control-Request-Headers", "X-HN-Local-Request, Range")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, hoOptRC)
+	if rec.Code != http.StatusNoContent || rec.Header().Get("Access-Control-Allow-Headers") != "X-HN-Local-Request, Range" {
+		t.Fatalf("expected 204 + allow Range for rough-cut OPTIONS GET, got %d headers=%v", rec.Code, rec.Header())
+	}
+
+	hoList := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/hn/projects/"+mediaProj+"/handoffs", nil)
+	hoList.RemoteAddr = "127.0.0.1:12345"
+	hoList.Header.Set("X-HN-Local-Request", "1")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, hoList)
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" || !strings.Contains(rec.Body.String(), `"handoffs":[]`) {
+		t.Fatalf("expected 200 empty handoffs, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	hoCreate := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/hn/projects/"+mediaProj+"/handoffs/jianying-draft", strings.NewReader(`{}`))
+	hoCreate.RemoteAddr = "127.0.0.1:12345"
+	hoCreate.Header.Set("X-HN-Local-Request", "1")
+	hoCreate.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, hoCreate)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for empty sequence jianying-draft, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	hoRC := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/hn/projects/"+mediaProj+"/handoffs/missing/rough-cut", nil)
+	hoRC.RemoteAddr = "127.0.0.1:12345"
+	hoRC.Header.Set("X-HN-Local-Request", "1")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, hoRC)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing rough-cut, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(logBuf.String(), "/handoffs") {
+		t.Fatalf("handoff routes must suppress Gin default logger, got log: %s", logBuf.String())
+	}
 }

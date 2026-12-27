@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { App, Button, Drawer, Empty, Tabs, Tag } from "antd";
+import { App, Button, Divider, Drawer, Empty, Tabs, Tag } from "antd";
 import { fetchHNWorkbenchSnapshot, type HNWorkbenchSnapshot } from "@/services/hn/local-workbench";
 import { mapHNCanvasProjectId } from "./hn-local-canvas-prepare";
 import { CanvasHNGoogleGenerateSection } from "./canvas-hn-google-generate-section";
@@ -10,6 +10,7 @@ import { HNLocalSequenceReorderController, HN_REORDER_CONFIRMATION, HN_REORDER_C
 import { HNLocalSequenceExportController, HN_EXPORT_CONFIRMATION, HN_EXPORT_CONTINUATION } from "./hn-local-canvas-sequence-export";
 import { computeMainSequenceDuration, formatHNDuration, HNShotTakeComparePanel } from "./canvas-hn-workbench-media";
 import { HNProjectReferenceLibrary } from "./canvas-hn-reference-library";
+import { HNJianyingDraftPanel, HNMainSequencePlaylistPlayer } from "./canvas-hn-sequence-preview";
 
 export function HNWorkbenchOverviewPanel({
     hnProjectId,
@@ -381,12 +382,38 @@ export function CanvasHNWorkbenchDrawer({
                     {
                         key: "reorder",
                         label: "主序列编排",
-                        children: reorderProps ? <CanvasHNLocalReorderSection {...reorderProps} /> : <p className="text-xs opacity-70">正在加载项目标识…</p>,
+                        children: reorderProps ? (
+                            <>
+                                <HNMainSequencePlaylistPlayer
+                                    hnProjectId={hnProjectId}
+                                    snapshot={activeSnapshot}
+                                    panelActive={open}
+                                    request={request}
+                                />
+                                <Divider className="my-3" />
+                                <CanvasHNLocalReorderSection {...reorderProps} />
+                            </>
+                        ) : (
+                            <p className="text-xs opacity-70">正在加载项目标识…</p>
+                        ),
                     },
                     {
                         key: "export",
                         label: "剪映安全导出",
-                        children: exportProps ? <CanvasHNLocalExportSection {...exportProps} /> : <p className="text-xs opacity-70">正在加载项目标识…</p>,
+                        children: exportProps ? (
+                            <>
+                                <HNJianyingDraftPanel
+                                    hnProjectId={hnProjectId}
+                                    mainSequenceCount={activeSnapshot?.mainSequence.length ?? 0}
+                                    panelActive={open}
+                                    request={request}
+                                />
+                                <Divider className="my-3" />
+                                <CanvasHNLocalExportSection {...exportProps} />
+                            </>
+                        ) : (
+                            <p className="text-xs opacity-70">正在加载项目标识…</p>
+                        ),
                     },
                 ]}
             />

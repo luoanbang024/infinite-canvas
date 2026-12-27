@@ -20,7 +20,7 @@ func New() *gin.Engine {
 	}
 	providerRequest := func(r *http.Request) bool {
 		return r.URL.Path == "/api/hn/providers/status" ||
-			(strings.HasPrefix(r.URL.Path, "/api/hn/projects/") && (strings.HasSuffix(r.URL.Path, "/workbench") || strings.HasSuffix(r.URL.Path, "/submit") || strings.HasSuffix(r.URL.Path, "/execution") || strings.HasSuffix(r.URL.Path, "/poll-archive") || (strings.HasSuffix(r.URL.Path, "/content") && (strings.Contains(r.URL.Path, "/results/") || strings.Contains(r.URL.Path, "/references/")))))
+			(strings.HasPrefix(r.URL.Path, "/api/hn/projects/") && (strings.HasSuffix(r.URL.Path, "/workbench") || strings.HasSuffix(r.URL.Path, "/handoffs") || strings.Contains(r.URL.Path, "/handoffs/") || strings.HasSuffix(r.URL.Path, "/submit") || strings.HasSuffix(r.URL.Path, "/execution") || strings.HasSuffix(r.URL.Path, "/poll-archive") || (strings.HasSuffix(r.URL.Path, "/content") && (strings.Contains(r.URL.Path, "/results/") || strings.Contains(r.URL.Path, "/references/")))))
 	}
 	recoveryRequest := func(r *http.Request) bool {
 		return providerRequest(r) || exportRequest(r) || reorderRequest(r) || strings.HasPrefix(r.URL.Path, "/api/hn/projects/") && (strings.Contains(r.URL.Path, "/placement-commands") || r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/items"))
@@ -65,6 +65,18 @@ func New() *gin.Engine {
 		handler.HNWorkbenchSnapshot(c.Writer, c.Request, c.Param("projectId"))
 	})
 	api.OPTIONS("/hn/projects/:projectId/workbench", func(c *gin.Context) { handler.HNProviderOptions(c.Writer, c.Request, true) })
+	api.GET("/hn/projects/:projectId/handoffs", func(c *gin.Context) {
+		handler.HNListHandoffs(c.Writer, c.Request, c.Param("projectId"))
+	})
+	api.OPTIONS("/hn/projects/:projectId/handoffs", func(c *gin.Context) { handler.HNProviderOptions(c.Writer, c.Request, true) })
+	api.POST("/hn/projects/:projectId/handoffs/jianying-draft", func(c *gin.Context) {
+		handler.HNCreateJianyingDraft(c.Writer, c.Request, c.Param("projectId"))
+	})
+	api.OPTIONS("/hn/projects/:projectId/handoffs/jianying-draft", func(c *gin.Context) { handler.HNProviderOptions(c.Writer, c.Request, false) })
+	api.GET("/hn/projects/:projectId/handoffs/:handoffId/rough-cut", func(c *gin.Context) {
+		handler.HNRoughCutContent(c.Writer, c.Request, c.Param("projectId"), c.Param("handoffId"))
+	})
+	api.OPTIONS("/hn/projects/:projectId/handoffs/:handoffId/rough-cut", func(c *gin.Context) { handler.HNProviderOptions(c.Writer, c.Request, true) })
 	api.GET("/hn/projects/:projectId/results/:resultId/content", func(c *gin.Context) {
 		handler.HNArchivedResultContent(c.Writer, c.Request, c.Param("projectId"), c.Param("resultId"))
 	})

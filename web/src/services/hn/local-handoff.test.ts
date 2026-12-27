@@ -1,0 +1,275 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+    createHNJianyingDraft,
+    fetchHNHandoffs,
+    fetchHNRoughCutBlob,
+    isHNHandoffAspectRatio,
+    isSafeHandoffId,
+    validateHandoffSummary,
+} from "./local-handoff";
+
+const LOOPBACK = "http://127.0.0.1:8080";
+
+function makeSummary(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+        handoffId: "ho-001",
+        projectId: "proj-1",
+        draftName: "Episode 1 Rough Cut",
+        aspectRatio: "16:9",
+        itemCount: 3,
+        totalDurationSeconds: 15.5,
+        durationEstimated: false,
+        draftRelativePath: "handoffs/ho-001/draft",
+        draftContentRelativePath: "handoffs/ho-001/draft/draft_content.json",
+        draftMetaRelativePath: "handoffs/ho-001/draft/draft_meta_info.json",
+        roughCutGenerated: true,
+        roughCutRelativePath: "handoffs/ho-001/rough_cut.mp4",
+        roughCutByteLength: 4096,
+        roughCutSha256: "a".repeat(64),
+        createdAt: "2026-12-27T14:00:00Z",
+        ...overrides,
+    };
+}
+
+function endpointResponse(url = LOOPBACK): Response {
+    return new Response(JSON.stringify({ code: 0, data: { url } }), { status: 200 });
+}
+
+test("validateHandoffSummary accepts valid summaries and rejects malformed shapes", () => {
+    const valid = validateHandoffSummary(makeSummary());
+    assert.ok(valid);
+    assert.equal(valid.handoffId, "ho-001");
+    assert.equal(valid.aspectRatio, "16:9");
+    assert.equal(valid.roughCutByteLength, 4096);
+
+    const minimal = validateHandoffSummary({
+        handoffId: "ho-002",
+        projectId: "proj-1",
+        draftName: "",
+        aspectRatio: "9:16",
+        itemCount: 0,
+        totalDurationSeconds: 0,
+        durationEstimated: true,
+        draftRelativePath: "handoffs/ho-002/draft",
+        draftContentRelativePath: "handoffs/ho-002/draft/draft_content.json",
+        draftMetaRelativePath: "handoffs/ho-002/draft/draft_meta_info.json",
+        roughCutGenerated: false,
+        roughCutNote: "FFMPEG_UNAVAILABLE",
+        createdAt: "2026-12-27T14:01:00Z",
+    });
+    assert.ok(minimal);
+    assert.equal(minimal.roughCutRelativePath, undefined);
+    assert.equal(minimal.roughCutByteLength, undefined);
+    assert.equal(minimal.roughCutNote, "FFMPEG_UNAVAILABLE");
+
+    assert.equal(validateHandoffSummary(null), null);
+    assert.equal(validateHandoffSummary([]), null);
+    assert.equal(validateHandoffSummary(makeSummary({ aspectRatio: "4:3" })), null);
+    assert.equal(validateHandoffSummary(makeSummary({ itemCount: -1 })), null);
+    assert.equal(validateHandoffSummary(makeSummary({ itemCount: 1.5 })), null);
+    assert.equal(validateHandoffSummary(makeSummary({ totalDurationSeconds: -0.1 })), null);
+    assert.equal(validateHandoffSummary(makeSummary({ totalDurationSeconds: Number.NaN })), null);
+    assert.equal(validateHandoffSummary(makeSummary({ totalDurationSeconds: Number.POSITIVE_INFINITY })), null);
+    assert.equal(validateHandoffSummary(makeSummary({ durationEstimated: "yes" })), null);
+    assert.equal(validateHandoffSummary(makeSummary({ roughCutGenerated: 1 })), null);
+    assert.equal(validateHandoffSummary(makeSummary({ roughCutByteLength: -10 })), null);
+    assert.equal(validateHandoffSummary(makeSummary({ roughCutByteLength: 10.5 })), null);
+    assert.equal(validateHandoffSummary(makeSummary({ roughCutSha256: 123 })), null);
+    assert.equal(validateHandoffSummary(makeSummary({ roughCutNote: false })), null);
+    assert.equal(validateHandoffSummary(makeSummary({ handoffId: "" })), null);
+    assert.equal(validateHandoffSummary(makeSummary({ handoffId: "../bad" })), null);
+    assert.equal(validateHandoffSummary(makeSummary({ handoffId: "CON" })), null);
+    assert.equal(validateHandoffSummary(makeSummary({ handoffId: "bad/id" })), null);
+    assert.equal(validateHandoffSummary(makeSummary({ draftRelativePath: "" })), null);
+
+    assert.equal(isHNHandoffAspectRatio("16:9"), true);
+    assert.equal(isHNHandoffAspectRatio("9:16"), true);
+    assert.equal(isHNHandoffAspectRatio("1:1"), true);
+    assert.equal(isHNHandoffAspectRatio("21:9"), false);
+
+    assert.equal(isSafeHandoffId("ho-123_abc"), true);
+    assert.equal(isSafeHandoffId("../bad"), false);
+    assert.equal(isSafeHandoffId("CON"), false);
+    assert.equal(isSafeHandoffId(""), false);
+});
+
+test("fetchHNHandoffs requests loopback endpoint with strict headers and validates response", async () => {
+    const calls: string[] = [];
+    const request: typeof fetch = async (input, init) => {
+        const url = String(input);
+        calls.push(url);
+        if (url === "/api/hn/local-endpoint") {
+            assert.equal(init?.credentials, "omit");
+            assert.equal(init?.cache, "no-store");
+            return endpointResponse();
+        }
+        assert.equal(url, `${LOOPBACK}/api/hn/projects/proj-1/handoffs`);
+        assert.equal(init?.method, "GET");
+        assert.equal(init?.credentials, "omit");
+        assert.equal(init?.cache, "no-store");
+        assert.equal((init?.headers as Record<string, string>)["X-HN-Local-Request"], "1");
+        return new Response(
+            JSON.stringify({
+                code: 0,
+                data: {
+                    projectId: "proj-1",
+                    ffmpegAvailable: true,
+                    handoffs: [makeSummary()],
+                },
+            }),
+            { status: 200 }
+        );
+    };
+
+    const result = await fetchHNHandoffs({ projectId: "proj-1" }, { request });
+    assert.equal(result.projectId, "proj-1");
+    assert.equal(result.ffmpegAvailable, true);
+    assert.equal(result.handoffs.length, 1);
+    assert.equal(calls.length, 2);
+
+    await assert.rejects(() => fetchHNHandoffs({ projectId: "../bad" }, { request }), /标识无效/);
+
+    const badHost: typeof fetch = async () => endpointResponse("https://evil.example.com");
+    await assert.rejects(() => fetchHNHandoffs({ projectId: "proj-1" }, { request: badHost }));
+
+    const nonJSON: typeof fetch = async (input) =>
+        String(input) === "/api/hn/local-endpoint" ? endpointResponse() : new Response("<html>502</html>", { status: 502 });
+    await assert.rejects(() => fetchHNHandoffs({ projectId: "proj-1" }, { request: nonJSON }), /格式无效/);
+
+    const wrongProject: typeof fetch = async (input) =>
+        String(input) === "/api/hn/local-endpoint"
+            ? endpointResponse()
+            : new Response(
+                  JSON.stringify({ code: 0, data: { projectId: "proj-1", ffmpegAvailable: false, handoffs: [makeSummary({ projectId: "other" })] } }),
+                  { status: 200 }
+              );
+    await assert.rejects(() => fetchHNHandoffs({ projectId: "proj-1" }, { request: wrongProject }), /结构无效/);
+
+    const badFlag: typeof fetch = async (input) =>
+        String(input) === "/api/hn/local-endpoint"
+            ? endpointResponse()
+            : new Response(JSON.stringify({ code: 0, data: { projectId: "proj-1", ffmpegAvailable: "true", handoffs: [] } }), { status: 200 });
+    await assert.rejects(() => fetchHNHandoffs({ projectId: "proj-1" }, { request: badFlag }), /结构无效/);
+});
+
+test("createHNJianyingDraft validates inputs and sends strict JSON POST", async () => {
+    let capturedBody = "";
+    const request: typeof fetch = async (input, init) => {
+        const url = String(input);
+        if (url === "/api/hn/local-endpoint") {
+            return endpointResponse();
+        }
+        assert.equal(url, `${LOOPBACK}/api/hn/projects/proj-1/handoffs/jianying-draft`);
+        assert.equal(init?.method, "POST");
+        assert.equal(init?.credentials, "omit");
+        assert.equal(init?.cache, "no-store");
+        const headers = init?.headers as Record<string, string>;
+        assert.equal(headers["X-HN-Local-Request"], "1");
+        assert.equal(headers["Content-Type"], "application/json");
+        capturedBody = String(init?.body ?? "");
+        return new Response(JSON.stringify({ code: 0, data: makeSummary({ aspectRatio: "9:16", draftName: "My Draft" }) }), {
+            status: 200,
+        });
+    };
+
+    const created = await createHNJianyingDraft(
+        { projectId: "proj-1", draftName: "  My Draft  ", aspectRatio: "9:16", includeRoughCut: false },
+        { request }
+    );
+    assert.equal(created.aspectRatio, "9:16");
+    assert.equal(created.draftName, "My Draft");
+    assert.deepEqual(JSON.parse(capturedBody), {
+        draftName: "My Draft",
+        aspectRatio: "9:16",
+        includeRoughCut: false,
+    });
+
+    // Defaults work when optional fields are omitted.
+    await createHNJianyingDraft({ projectId: "proj-1" }, { request });
+    assert.deepEqual(JSON.parse(capturedBody), {
+        draftName: "",
+        aspectRatio: "16:9",
+        includeRoughCut: true,
+    });
+
+    // Benign ellipsis and 80 Unicode code points (including surrogate pairs) are allowed.
+    const ellipsis = await createHNJianyingDraft({ projectId: "proj-1", draftName: "Episode 1..." }, { request });
+    assert.ok(ellipsis);
+    assert.deepEqual(JSON.parse(capturedBody), {
+        draftName: "Episode 1...",
+        aspectRatio: "16:9",
+        includeRoughCut: true,
+    });
+    const maxRunes = "🎬".repeat(80);
+    await createHNJianyingDraft({ projectId: "proj-1", draftName: maxRunes }, { request });
+    assert.deepEqual(JSON.parse(capturedBody), {
+        draftName: maxRunes,
+        aspectRatio: "16:9",
+        includeRoughCut: true,
+    });
+
+    await assert.rejects(() => createHNJianyingDraft({ projectId: "bad/id" }, { request }), /标识无效/);
+    await assert.rejects(
+        () => createHNJianyingDraft({ projectId: "proj-1", aspectRatio: "4:3" as "16:9" }, { request }),
+        /画幅比例/
+    );
+    await assert.rejects(
+        () => createHNJianyingDraft({ projectId: "proj-1", draftName: "🎬".repeat(81) }, { request }),
+        /80/
+    );
+    for (const ch of ["<", ">", ":", '"', "/", "\\", "|", "?", "*", "\n", "\u0000"]) {
+        await assert.rejects(
+            () => createHNJianyingDraft({ projectId: "proj-1", draftName: `bad${ch}name` }, { request }),
+            /字符/
+        );
+    }
+
+    const apiErr: typeof fetch = async (input) =>
+        String(input) === "/api/hn/local-endpoint"
+            ? endpointResponse()
+            : new Response(JSON.stringify({ code: 4001, msg: "主序列为空" }), { status: 400 });
+    await assert.rejects(() => createHNJianyingDraft({ projectId: "proj-1" }, { request: apiErr }), /主序列为空/);
+});
+
+test("fetchHNRoughCutBlob validates IDs, headers, status, and video/mp4 MIME", async () => {
+    const mp4Bytes = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]);
+    const request: typeof fetch = async (input, init) => {
+        const url = String(input);
+        if (url === "/api/hn/local-endpoint") {
+            return endpointResponse();
+        }
+        assert.equal(url, `${LOOPBACK}/api/hn/projects/proj-1/handoffs/ho-001/rough-cut`);
+        assert.equal(init?.method, "GET");
+        assert.equal(init?.credentials, "omit");
+        assert.equal(init?.cache, "no-store");
+        assert.equal((init?.headers as Record<string, string>)["X-HN-Local-Request"], "1");
+        return new Response(mp4Bytes, {
+            status: 200,
+            headers: { "Content-Type": "video/mp4; charset=binary" },
+        });
+    };
+
+    const blob = await fetchHNRoughCutBlob({ projectId: "proj-1", handoffId: "ho-001" }, { request });
+    assert.equal(blob.size, mp4Bytes.byteLength);
+
+    await assert.rejects(() => fetchHNRoughCutBlob({ projectId: "../p", handoffId: "ho-001" }, { request }), /标识无效/);
+    await assert.rejects(() => fetchHNRoughCutBlob({ projectId: "proj-1", handoffId: "../h" }, { request }), /标识无效/);
+    await assert.rejects(() => fetchHNRoughCutBlob({ projectId: "proj-1", handoffId: "AUX" }, { request }), /标识无效/);
+
+    const wrongMime: typeof fetch = async (input) =>
+        String(input) === "/api/hn/local-endpoint"
+            ? endpointResponse()
+            : new Response("<html>err</html>", { status: 200, headers: { "Content-Type": "text/html" } });
+    await assert.rejects(
+        () => fetchHNRoughCutBlob({ projectId: "proj-1", handoffId: "ho-001" }, { request: wrongMime }),
+        /video\/mp4|格式/
+    );
+
+    const notFound: typeof fetch = async (input) =>
+        String(input) === "/api/hn/local-endpoint" ? endpointResponse() : new Response("", { status: 404 });
+    await assert.rejects(
+        () => fetchHNRoughCutBlob({ projectId: "proj-1", handoffId: "ho-001" }, { request: notFound }),
+        /404/
+    );
+});
