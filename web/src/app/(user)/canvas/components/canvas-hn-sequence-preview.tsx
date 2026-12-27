@@ -2,11 +2,15 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Checkbox, Empty, Input, Select, Tag } from "antd";
-import { Copy, Download, Film, FolderOutput, Play, SkipBack, SkipForward, Square } from "lucide-react";
+import { Copy, Download, FileCode2, FileText, Film, FolderOutput, Play, SkipBack, SkipForward, Square } from "lucide-react";
 import {
     createHNJianyingDraft,
+    fetchHNAudioAssets,
+    fetchHNFCPXMLBlob,
     fetchHNHandoffs,
     fetchHNRoughCutBlob,
+    fetchHNSubtitlesBlob,
+    type HNAudioAssetSummary,
     type HNHandoffAspectRatio,
     type HNHandoffSummary,
 } from "@/services/hn/local-handoff";
@@ -16,6 +20,12 @@ import {
     type HNWorkbenchSnapshot,
 } from "@/services/hn/local-workbench";
 import { computeMainSequenceDuration, formatHNDuration } from "./canvas-hn-workbench-media";
+import {
+    DEFAULT_FINE_CUT_STATE,
+    estimateFineCutTimeline,
+    HNFineCutEditor,
+    type HNFineCutConfigState,
+} from "./canvas-hn-fine-cut-editor";
 
 export type HNPlaylistClip = {
     sequenceItemId: string;
@@ -62,10 +72,10 @@ export function buildMainSequencePlaylist(snapshot: HNWorkbenchSnapshot | null):
     return clips;
 }
 
-function sanitizeDownloadFilename(name: string, fallback: string): string {
+function sanitizeDownloadFilename(name: string, fallback: string, ext: string): string {
     const cleaned = name.replace(/[<>:"/\\|?*\u0000-\u001f\u007f]+/g, "_").trim();
     const base = cleaned || fallback;
-    return base.toLowerCase().endsWith(".mp4") ? base : `${base}.mp4`;
+    return base.toLowerCase().endsWith(ext) ? base : `${base}${ext}`;
 }
 
 export function HNMainSequencePlaylistPlayer({
@@ -325,15 +335,19 @@ const ASPECT_RATIO_OPTIONS: Array<{ label: string; value: HNHandoffAspectRatio }
 export function HNJianyingDraftPanel({
     hnProjectId,
     mainSequenceCount,
+    snapshot = null,
     panelActive = true,
     request,
 }: {
     hnProjectId: string | null;
     mainSequenceCount: number;
+    snapshot?: HNWorkbenchSnapshot | null;
     panelActive?: boolean;
     request?: typeof fetch;
 }) {
+    const playlist = useMemo(() => buildMainSequencePlaylist(snapshot), [snapshot]);
     const [handoffs, setHandoffs] = useState<HNHandoffSummary[]>([]);
+    const [audioAssets, setAudioAssets] = useState<HNAudioAssetSummary[]>([]);
     const [ffmpegAvailable, setFfmpegAvailable] = useState<boolean | null>(null);
     const [loadingList, setLoadingList] = useState(false);
     const [listError, setListError] = useState<string | null>(null);
@@ -341,6 +355,7 @@ export function HNJianyingDraftPanel({
     const [draftName, setDraftName] = useState("");
     const [aspectRatio, setAspectRatio] = useState<HNHandoffAspectRatio>("16:9");
     const [includeRoughCut, setIncludeRoughCut] = useState(true);
+    const [fineCutState, setFineCutState] = useState<HNFineCutConfigState>(DEFAULT_FINE_CUT_STATE);
     const [creating, setCreating] = useState(false);
     const [actionError, setActionError] = useState<string | null>(null);
     const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -348,7 +363,7 @@ export function HNJianyingDraftPanel({
     const [activeRoughCutId, setActiveRoughCutId] = useState<string | null>(null);
     const [roughCutUrl, setRoughCutUrl] = useState<string | null>(null);
     const [loadingRoughCutId, setLoadingRoughCutId] = useState<string | null>(null);
-    const [downloadingId, setDownloadingId] = useState<string | null>(null);
+    const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
 
     const mountedRef = useRef(true);
     const projectSeqRef = useRef(0);
@@ -357,6 +372,8 @@ export function HNJianyingDraftPanel({
     const roughCutUrlRef = useRef<string | null>(null);
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const downloadTimersRef = useRef<Map<ReturnType<typeof setTimeout>, string>>(new Map());
+
+    const estimate = useMemo(() => estimateFineCutTimeline(playlist, fineCutState), [playlist, fineCutState]);
 
     const revokeRoughCutUrl = useCallback(() => {
         if (roughCutUrlRef.current) {
@@ -395,6 +412,8 @@ export function HNJianyingDraftPanel({
         revokeRoughCutUrl();
         clearTimers();
         setHandoffs([]);
+        setAudioAssets([]);
+        setFineCutState(DEFAULT_FINE_CUT_STATE);
         setFfmpegAvailable(null);
         setListError(null);
         setCreating(false);
@@ -403,7 +422,7 @@ export function HNJianyingDraftPanel({
         setActiveRoughCutId(null);
         setRoughCutUrl(null);
         setLoadingRoughCutId(null);
-        setDownloadingId(null);
+        setDownloadingKey(null);
 
         if (!panelActive || !hnProjectId) {
             setLoadingList(false);
@@ -413,13 +432,20 @@ export function HNJianyingDraftPanel({
         setLoadingList(true);
         void (async () => {
             try {
-                const res = await fetchHNHandoffs({ projectId: hnProjectId }, { request });
+                const [handoffRes, audioRes] = await Promise.all([
+                    fetchHNHandoffs({ projectId: hnProjectId }, { request }),
+                    fetchHNAudioAssets({ projectId: hnProjectId }, { request }).catch(() => ({
+                        projectId: hnProjectId,
+                        assets: [] as HNAudioAssetSummary[],
+                    })),
+                ]);
                 if (!mountedRef.current || projectSeqRef.current !== seq) return;
-                setFfmpegAvailable(res.ffmpegAvailable);
-                setHandoffs(res.handoffs);
+                setFfmpegAvailable(handoffRes.ffmpegAvailable);
+                setHandoffs(handoffRes.handoffs);
+                setAudioAssets(audioRes.assets);
             } catch (err) {
                 if (!mountedRef.current || projectSeqRef.current !== seq) return;
-                setListError(err instanceof Error ? err.message : "无法读取剪映草稿列表");
+                setListError(err instanceof Error ? err.message : "无法读取交接包列表");
             } finally {
                 if (mountedRef.current && projectSeqRef.current === seq) {
                     setLoadingList(false);
@@ -429,7 +455,7 @@ export function HNJianyingDraftPanel({
     }, [hnProjectId, panelActive, request, revokeRoughCutUrl, clearTimers]);
 
     const handleCreateDraft = async () => {
-        if (!hnProjectId || mainSequenceCount === 0 || createInFlightRef.current) return;
+        if (!hnProjectId || mainSequenceCount === 0 || createInFlightRef.current || estimate.validationError) return;
         const seq = projectSeqRef.current;
         createInFlightRef.current = true;
         setCreating(true);
@@ -440,7 +466,12 @@ export function HNJianyingDraftPanel({
                     projectId: hnProjectId,
                     draftName: draftName.trim(),
                     aspectRatio,
+                    fps: fineCutState.fps,
                     includeRoughCut,
+                    clips: estimate.clipEditsPayload,
+                    transition: estimate.transitionPayload,
+                    burnSubtitles: fineCutState.burnSubtitles && estimate.subtitleCount > 0,
+                    audioMix: estimate.audioMixPayload,
                 },
                 { request }
             );
@@ -449,7 +480,7 @@ export function HNJianyingDraftPanel({
             setDraftName("");
         } catch (err) {
             if (!mountedRef.current || projectSeqRef.current !== seq) return;
-            setActionError(err instanceof Error ? err.message : "生成剪映草稿失败");
+            setActionError(err instanceof Error ? err.message : "生成交接包失败");
         } finally {
             if (projectSeqRef.current === seq) {
                 createInFlightRef.current = false;
@@ -464,12 +495,12 @@ export function HNJianyingDraftPanel({
         const seq = projectSeqRef.current;
         if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
             if (mountedRef.current && projectSeqRef.current === seq) {
-                setActionError("当前环境不支持自动复制，请手动选中草稿路径。");
+                setActionError("当前环境不支持自动复制，请手动选中路径。");
             }
             return;
         }
         try {
-            await navigator.clipboard.writeText(handoff.draftRelativePath);
+            await navigator.clipboard.writeText(handoff.fcpxmlRelativePath || handoff.draftRelativePath);
             if (!mountedRef.current || projectSeqRef.current !== seq) return;
             setCopiedId(handoff.handoffId);
             if (copyTimerRef.current) {
@@ -483,7 +514,7 @@ export function HNJianyingDraftPanel({
             }, 1500);
         } catch {
             if (mountedRef.current && projectSeqRef.current === seq) {
-                setActionError("无法复制到剪贴板，请手动选中草稿路径。");
+                setActionError("无法复制到剪贴板，请手动选中路径。");
             }
         }
     };
@@ -522,7 +553,7 @@ export function HNJianyingDraftPanel({
                 return;
             }
             setActiveRoughCutId(null);
-            setActionError(err instanceof Error ? err.message : "加载粗剪预览失败");
+            setActionError(err instanceof Error ? err.message : "加载成片预览失败");
         } finally {
             if (mountedRef.current && projectSeqRef.current === projectSeq && roughCutSeqRef.current === rcSeq) {
                 setLoadingRoughCutId(null);
@@ -530,22 +561,23 @@ export function HNJianyingDraftPanel({
         }
     };
 
-    const handleDownloadRoughCut = async (handoff: HNHandoffSummary) => {
-        if (!hnProjectId) return;
+    const triggerBlobDownload = async (
+        key: string,
+        filename: string,
+        fetcher: () => Promise<Blob>,
+        fallbackErr: string
+    ) => {
         const projectSeq = projectSeqRef.current;
-        setDownloadingId(handoff.handoffId);
+        setDownloadingKey(key);
         setActionError(null);
         try {
-            const blob = await fetchHNRoughCutBlob(
-                { projectId: hnProjectId, handoffId: handoff.handoffId },
-                { request }
-            );
+            const blob = await fetcher();
             if (!mountedRef.current || projectSeqRef.current !== projectSeq) return;
             const downloadUrl = URL.createObjectURL(blob);
             try {
                 const anchor = document.createElement("a");
                 anchor.href = downloadUrl;
-                anchor.download = sanitizeDownloadFilename(handoff.draftName || handoff.handoffId, handoff.handoffId);
+                anchor.download = filename;
                 anchor.rel = "noopener";
                 document.body.appendChild(anchor);
                 try {
@@ -566,10 +598,10 @@ export function HNJianyingDraftPanel({
             downloadTimersRef.current.set(timer, downloadUrl);
         } catch (err) {
             if (!mountedRef.current || projectSeqRef.current !== projectSeq) return;
-            setActionError(err instanceof Error ? err.message : "下载粗剪 MP4 失败");
+            setActionError(err instanceof Error ? err.message : fallbackErr);
         } finally {
             if (mountedRef.current && projectSeqRef.current === projectSeq) {
-                setDownloadingId((prev) => (prev === handoff.handoffId ? null : prev));
+                setDownloadingKey((prev) => (prev === key ? null : prev));
             }
         }
     };
@@ -579,12 +611,12 @@ export function HNJianyingDraftPanel({
             <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="font-medium inline-flex items-center gap-1.5">
                     <FolderOutput className="size-4" />
-                    剪映专业版草稿直出与粗剪成片
+                    达芬奇 FCPXML 1.9 交接 × FFmpeg 自动化精剪
                 </div>
                 {ffmpegAvailable === true ? (
                     <Tag color="green" className="m-0">本机 FFmpeg 已就绪</Tag>
                 ) : ffmpegAvailable === false ? (
-                    <Tag color="orange" className="m-0">未检测到 FFmpeg，将仅生成剪映草稿</Tag>
+                    <Tag color="orange" className="m-0">未检测到 FFmpeg，将仅输出 FCPXML/工程文件</Tag>
                 ) : loadingList ? (
                     <Tag className="m-0">正在检测本机环境…</Tag>
                 ) : null}
@@ -593,13 +625,13 @@ export function HNJianyingDraftPanel({
             <div className="rounded border p-3 space-y-2.5">
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <div className="space-y-1">
-                        <label className="block text-xs opacity-75">草稿名称（可选）</label>
+                        <label className="block text-xs opacity-75">工程 / 交接名称（可选）</label>
                         <Input
                             size="small"
                             maxLength={80}
                             value={draftName}
                             onChange={(e) => setDraftName(e.target.value)}
-                            placeholder="例如：第一集_主序列粗剪"
+                            placeholder="例如：第一集_达芬奇精剪"
                             disabled={creating}
                         />
                     </div>
@@ -616,22 +648,34 @@ export function HNJianyingDraftPanel({
                     </div>
                 </div>
 
+                <HNFineCutEditor
+                    hnProjectId={hnProjectId}
+                    playlist={playlist}
+                    state={fineCutState}
+                    onChange={setFineCutState}
+                    audioAssets={audioAssets}
+                    onAudioAssetsChanged={setAudioAssets}
+                    panelActive={panelActive}
+                    disabled={creating}
+                    request={request}
+                />
+
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                     <Checkbox
                         checked={includeRoughCut}
                         onChange={(e) => setIncludeRoughCut(e.target.checked)}
                         disabled={creating}
                     >
-                        <span className="text-xs">同时用本机 FFmpeg 拼接粗剪预览 MP4</span>
+                        <span className="text-xs">同时用本机 FFmpeg 生成粗剪/精剪成片 MP4</span>
                     </Checkbox>
                     <Button
                         size="small"
                         type="primary"
                         loading={creating}
-                        disabled={!hnProjectId || mainSequenceCount === 0 || creating}
+                        disabled={!hnProjectId || mainSequenceCount === 0 || creating || Boolean(estimate.validationError)}
                         onClick={() => void handleCreateDraft()}
                     >
-                        一键生成剪映草稿
+                        一键生成精剪与达芬奇交接包
                     </Button>
                 </div>
 
@@ -654,14 +698,13 @@ export function HNJianyingDraftPanel({
             {handoffs.length === 0 ? (
                 <Empty
                     image={Empty.PRESENTED_IMAGE_SIMPLE}
-                    description="尚无已生成的剪映草稿；点击上方「一键生成剪映草稿」即可直出。"
+                    description="尚无已生成的交接包；点击上方按钮即可直出达芬奇 FCPXML 1.9、SRT 字幕与 FFmpeg 成片。"
                 />
             ) : (
                 <div className="space-y-2.5">
                     {handoffs.map((handoff) => {
                         const isPreviewOpen = activeRoughCutId === handoff.handoffId;
                         const isLoadingPreview = loadingRoughCutId === handoff.handoffId;
-                        const isDownloading = downloadingId === handoff.handoffId;
                         return (
                             <div key={handoff.handoffId} className="rounded border p-3 space-y-2">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -670,8 +713,19 @@ export function HNJianyingDraftPanel({
                                     </span>
                                     <div className="flex flex-wrap items-center gap-1">
                                         <Tag className="m-0">{handoff.aspectRatio}</Tag>
+                                        {handoff.fps ? <Tag className="m-0">{`${handoff.fps}fps`}</Tag> : null}
                                         <Tag className="m-0">{`${handoff.itemCount} 镜`}</Tag>
                                         <Tag className="m-0">{formatHNDuration(handoff.totalDurationSeconds)}</Tag>
+                                        {handoff.fcpxmlRelativePath ? <Tag color="geekblue" className="m-0">FCPXML 1.9</Tag> : null}
+                                        {handoff.fineCutApplied ? <Tag color="purple" className="m-0">FFmpeg 精剪</Tag> : null}
+                                        {handoff.transitionType && handoff.transitionType !== "none" ? (
+                                            <Tag className="m-0">{`转场:${handoff.transitionType}`}</Tag>
+                                        ) : null}
+                                        {handoff.subtitleCount && handoff.subtitleCount > 0 ? (
+                                            <Tag className="m-0">{`${handoff.subtitleCount} 条字幕`}</Tag>
+                                        ) : null}
+                                        {handoff.hasBgm ? <Tag color="cyan" className="m-0">BGM</Tag> : null}
+                                        {handoff.hasVoiceover ? <Tag color="cyan" className="m-0">旁白</Tag> : null}
                                         {handoff.durationEstimated ? (
                                             <Tag color="gold" className="m-0">含估算时长</Tag>
                                         ) : null}
@@ -679,7 +733,7 @@ export function HNJianyingDraftPanel({
                                 </div>
 
                                 <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-stone-50 px-2 py-1.5 text-xs dark:bg-stone-900">
-                                    <code className="break-all">{handoff.draftRelativePath}</code>
+                                    <code className="break-all">{handoff.fcpxmlRelativePath || handoff.draftRelativePath}</code>
                                     <Button
                                         size="small"
                                         icon={<Copy className="size-3.5" />}
@@ -689,22 +743,27 @@ export function HNJianyingDraftPanel({
                                     </Button>
                                 </div>
 
-                                <p className="text-[11px] opacity-75">
-                                    将项目目录下的该草稿文件夹复制到剪映专业版草稿根目录即可直接打开编辑。
-                                </p>
+                                <div className="space-y-0.5 text-[11px] opacity-75">
+                                    <p>
+                                        <strong>DaVinci Resolve Studio：</strong>文件 → 导入 → 时间线，选择 <code>timeline.fcpxml</code>（或通过 <code>davinci-resolve</code> MCP 自动建轨调色）。
+                                    </p>
+                                    <p>
+                                        <strong>剪映兼容说明：</strong>目录内明文 <code>draft_content.json</code> 仅兼容剪映 5.9 / CapCut 明文版；剪映 6.x+/11.x 因草稿加密，请直接拖入 <code>media/</code> 或精剪成片 MP4。
+                                    </p>
+                                </div>
 
                                 {handoff.roughCutNote ? (
                                     <Alert
                                         type="warning"
                                         showIcon
-                                        title="剪映草稿已成功生成，未生成粗剪拼接成片"
+                                        title="工程交接文件已成功生成，未生成 FFmpeg 成片"
                                         description={handoff.roughCutNote}
                                     />
                                 ) : null}
 
-                                {handoff.roughCutGenerated ? (
-                                    <div className="space-y-2">
-                                        <div className="flex flex-wrap items-center gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                    {handoff.roughCutGenerated ? (
+                                        <>
                                             <Button
                                                 size="small"
                                                 type={isPreviewOpen ? "default" : "primary"}
@@ -712,27 +771,71 @@ export function HNJianyingDraftPanel({
                                                 loading={isLoadingPreview}
                                                 onClick={() => void handleToggleRoughCutPreview(handoff)}
                                             >
-                                                {isPreviewOpen ? "收起粗剪播放" : "播放粗剪成片"}
+                                                {isPreviewOpen ? "收起成片播放" : "播放成片"}
                                             </Button>
                                             <Button
                                                 size="small"
                                                 icon={<Download className="size-3.5" />}
-                                                loading={isDownloading}
-                                                onClick={() => void handleDownloadRoughCut(handoff)}
+                                                loading={downloadingKey === `mp4:${handoff.handoffId}`}
+                                                onClick={() =>
+                                                    hnProjectId &&
+                                                    void triggerBlobDownload(
+                                                        `mp4:${handoff.handoffId}`,
+                                                        sanitizeDownloadFilename(handoff.draftName || handoff.handoffId, handoff.handoffId, ".mp4"),
+                                                        () => fetchHNRoughCutBlob({ projectId: hnProjectId, handoffId: handoff.handoffId }, { request }),
+                                                        "下载成片 MP4 失败"
+                                                    )
+                                                }
                                             >
-                                                下载粗剪 MP4
+                                                下载成片 MP4
                                             </Button>
-                                        </div>
+                                        </>
+                                    ) : null}
+                                    {handoff.fcpxmlRelativePath ? (
+                                        <Button
+                                            size="small"
+                                            icon={<FileCode2 className="size-3.5" />}
+                                            loading={downloadingKey === `xml:${handoff.handoffId}`}
+                                            onClick={() =>
+                                                hnProjectId &&
+                                                void triggerBlobDownload(
+                                                    `xml:${handoff.handoffId}`,
+                                                    sanitizeDownloadFilename(handoff.draftName || handoff.handoffId, handoff.handoffId, ".fcpxml"),
+                                                    () => fetchHNFCPXMLBlob({ projectId: hnProjectId, handoffId: handoff.handoffId }, { request }),
+                                                    "下载 FCPXML 失败"
+                                                )
+                                            }
+                                        >
+                                            下载 FCPXML
+                                        </Button>
+                                    ) : null}
+                                    {handoff.subtitlesRelativePath ? (
+                                        <Button
+                                            size="small"
+                                            icon={<FileText className="size-3.5" />}
+                                            loading={downloadingKey === `srt:${handoff.handoffId}`}
+                                            onClick={() =>
+                                                hnProjectId &&
+                                                void triggerBlobDownload(
+                                                    `srt:${handoff.handoffId}`,
+                                                    sanitizeDownloadFilename(handoff.draftName || handoff.handoffId, handoff.handoffId, ".srt"),
+                                                    () => fetchHNSubtitlesBlob({ projectId: hnProjectId, handoffId: handoff.handoffId }, { request }),
+                                                    "下载 SRT 字幕失败"
+                                                )
+                                            }
+                                        >
+                                            下载 SRT 字幕
+                                        </Button>
+                                    ) : null}
+                                </div>
 
-                                        {isPreviewOpen && roughCutUrl ? (
-                                            <video
-                                                controls
-                                                playsInline
-                                                src={roughCutUrl}
-                                                className="w-full max-h-64 rounded bg-black object-contain"
-                                            />
-                                        ) : null}
-                                    </div>
+                                {isPreviewOpen && roughCutUrl ? (
+                                    <video
+                                        controls
+                                        playsInline
+                                        src={roughCutUrl}
+                                        className="w-full max-h-64 rounded bg-black object-contain"
+                                    />
                                 ) : null}
                             </div>
                         );

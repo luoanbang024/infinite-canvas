@@ -2,10 +2,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
     createHNJianyingDraft,
+    deleteHNAudioAsset,
+    fetchHNAudioAssetBlob,
+    fetchHNAudioAssets,
+    fetchHNFCPXMLBlob,
     fetchHNHandoffs,
     fetchHNRoughCutBlob,
+    fetchHNSubtitlesBlob,
     isHNHandoffAspectRatio,
     isSafeHandoffId,
+    uploadHNAudioAsset,
+    validateAudioAssetSummary,
     validateHandoffSummary,
 } from "./local-handoff";
 
@@ -272,4 +279,120 @@ test("fetchHNRoughCutBlob validates IDs, headers, status, and video/mp4 MIME", a
         () => fetchHNRoughCutBlob({ projectId: "proj-1", handoffId: "ho-001" }, { request: notFound }),
         /404/
     );
+});
+
+test("validateHandoffSummary validates FCPXML and fine-cut fields and fetches FCPXML/SRT/audio endpoints", async () => {
+    const fineSummary = validateHandoffSummary(
+        makeSummary({
+            fps: 24,
+            fcpxmlRelativePath: "exports/jianying-drafts/ho-001/timeline.fcpxml",
+            subtitlesRelativePath: "exports/jianying-drafts/ho-001/subtitles.srt",
+            fineCutApplied: true,
+            transitionType: "dissolve",
+            transitionDurationSeconds: 0.5,
+            subtitleCount: 2,
+            burnSubtitles: true,
+            hasBgm: true,
+            hasVoiceover: false,
+        })
+    );
+    assert.ok(fineSummary);
+    assert.equal(fineSummary.fps, 24);
+    assert.equal(fineSummary.transitionType, "dissolve");
+    assert.equal(fineSummary.subtitleCount, 2);
+    assert.equal(fineSummary.hasBgm, true);
+
+    assert.equal(validateHandoffSummary(makeSummary({ fps: 60 })), null);
+    assert.equal(validateHandoffSummary(makeSummary({ transitionType: "starwipe" })), null);
+    assert.equal(validateHandoffSummary(makeSummary({ subtitleCount: -1 })), null);
+
+    const validAudio = validateAudioAssetSummary({
+        audioId: "aud-1",
+        projectId: "proj-1",
+        label: "海浪 BGM",
+        originalName: "ocean.wav",
+        mimeType: "audio/wav",
+        byteLength: 4096,
+        sha256: "b".repeat(64),
+        durationSeconds: 12.5,
+        relativePath: "exports/audio-assets/aud-1/audio.wav",
+        createdAt: "2026-12-28T06:00:00Z",
+    });
+    assert.ok(validAudio);
+    assert.equal(validAudio.durationSeconds, 12.5);
+    assert.equal(validateAudioAssetSummary({ audioId: "../bad" }), null);
+
+    let lastPayloadRaw = "";
+    const request: typeof fetch = async (input, init) => {
+        const url = String(input);
+        if (url === "/api/hn/local-endpoint") return endpointResponse();
+        if (url.endsWith("/fcpxml")) {
+            return new Response("<fcpxml version=\"1.9\"/>", {
+                status: 200,
+                headers: { "Content-Type": "application/xml; charset=utf-8" },
+            });
+        }
+        if (url.endsWith("/subtitles")) {
+            return new Response("1\n00:00:00,000 --> 00:00:02,000\nHello\n", {
+                status: 200,
+                headers: { "Content-Type": "application/x-subrip; charset=utf-8" },
+            });
+        }
+        if (url.endsWith("/audio-assets") && init?.method === "GET") {
+            return new Response(
+                JSON.stringify({ code: 0, data: { projectId: "proj-1", assets: [validAudio] } }),
+                { status: 200 }
+            );
+        }
+        if (url.endsWith("/audio-assets") && init?.method === "POST") {
+            return new Response(JSON.stringify({ code: 0, data: validAudio }), { status: 200 });
+        }
+        if (url.endsWith("/audio-assets/aud-1/content")) {
+            return new Response(new Uint8Array([82, 73, 70, 70]), {
+                status: 200,
+                headers: { "Content-Type": "audio/wav" },
+            });
+        }
+        if (url.endsWith("/audio-assets/aud-1") && init?.method === "DELETE") {
+            return new Response(JSON.stringify({ code: 0, data: { deleted: true } }), { status: 200 });
+        }
+        if (url.endsWith("/jianying-draft")) {
+            lastPayloadRaw = String(init?.body ?? "{}");
+            return new Response(JSON.stringify({ code: 0, data: fineSummary }), { status: 200 });
+        }
+        throw new Error(`unexpected url ${url}`);
+    };
+
+    const xmlBlob = await fetchHNFCPXMLBlob({ projectId: "proj-1", handoffId: "ho-001" }, { request });
+    assert.ok((await xmlBlob.text()).includes("fcpxml"));
+    const srtBlob = await fetchHNSubtitlesBlob({ projectId: "proj-1", handoffId: "ho-001" }, { request });
+    assert.ok((await srtBlob.text()).includes("Hello"));
+
+    const audioList = await fetchHNAudioAssets({ projectId: "proj-1" }, { request });
+    assert.equal(audioList.assets.length, 1);
+    const uploaded = await uploadHNAudioAsset(
+        { projectId: "proj-1", file: new File([new Uint8Array([1, 2, 3])], "bgm.wav", { type: "audio/wav" }), label: "BGM" },
+        { request }
+    );
+    assert.equal(uploaded.audioId, "aud-1");
+    const audBlob = await fetchHNAudioAssetBlob({ projectId: "proj-1", audioId: "aud-1" }, { request });
+    assert.equal(audBlob.size, 4);
+    await deleteHNAudioAsset({ projectId: "proj-1", audioId: "aud-1" }, { request });
+
+    await createHNJianyingDraft(
+        {
+            projectId: "proj-1",
+            fps: 24,
+            clips: [{ sequenceItemId: "seq-1", trimInSeconds: 0.5, trimOutSeconds: 4.0, subtitleText: "开场" }],
+            transition: { type: "dissolve", durationSeconds: 0.5 },
+            burnSubtitles: true,
+            audioMix: { originalVolume: 0.8, bgmAudioId: "aud-1", bgmVolume: 0.35 },
+        },
+        { request }
+    );
+    assert.ok(lastPayloadRaw.length > 0);
+    const parsedPayload = JSON.parse(lastPayloadRaw) as Record<string, unknown>;
+    assert.equal(parsedPayload.fps, 24);
+    assert.equal(parsedPayload.burnSubtitles, true);
+    assert.deepEqual(parsedPayload.transition, { type: "dissolve", durationSeconds: 0.5 });
 });

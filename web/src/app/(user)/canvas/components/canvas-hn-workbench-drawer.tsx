@@ -336,7 +336,7 @@ export function CanvasHNWorkbenchDrawer({
 
     return (
         <Drawer
-            title="短片工作台（镜头 · 序列 · 剪映导出）"
+            title="短片工作台（镜头 · 序列 · 精剪与导出）"
             open={open}
             width={640}
             onClose={onClose}
@@ -399,12 +399,13 @@ export function CanvasHNWorkbenchDrawer({
                     },
                     {
                         key: "export",
-                        label: "剪映安全导出",
+                        label: "精剪与达芬奇导出",
                         children: exportProps ? (
                             <>
                                 <HNJianyingDraftPanel
                                     hnProjectId={hnProjectId}
                                     mainSequenceCount={activeSnapshot?.mainSequence.length ?? 0}
+                                    snapshot={activeSnapshot}
                                     panelActive={open}
                                     request={request}
                                 />

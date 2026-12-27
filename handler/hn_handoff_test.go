@@ -3,8 +3,10 @@ package handler
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -213,7 +215,87 @@ func TestHNHandoffHandlersLifecycleAndSecurity(t *testing.T) {
 		t.Fatalf("expected 400 for invalid handoffId, got %d", rec.Code)
 	}
 
-	// 9. 503 when HN_PROJECTS_ROOT is unset.
+	// 9. FCPXML endpoint returns 200 XML + nosniff + no-store; subtitles returns 404 when no cues.
+	reqXML := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/hn/projects/"+projectID+"/handoffs/"+env.Data.HandoffID+"/fcpxml", nil)
+	reqXML.RemoteAddr = "127.0.0.1:12345"
+	reqXML.Header.Set("X-HN-Local-Request", "1")
+	rec = httptest.NewRecorder()
+	HNFCPXMLContent(rec, reqXML, projectID, env.Data.HandoffID)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "application/xml") || !strings.Contains(rec.Body.String(), `<fcpxml version="1.9">`) {
+		t.Fatalf("expected 200 FCPXML, got %d ct=%q body=%s", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+
+	reqSub404 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/hn/projects/"+projectID+"/handoffs/"+env.Data.HandoffID+"/subtitles", nil)
+	reqSub404.RemoteAddr = "127.0.0.1:12345"
+	reqSub404.Header.Set("X-HN-Local-Request", "1")
+	rec = httptest.NewRecorder()
+	HNSubtitlesContent(rec, reqSub404, projectID, env.Data.HandoffID)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when no subtitles generated, got %d", rec.Code)
+	}
+
+	// 10. Audio assets upload (multipart WAV) -> list -> stream -> delete -> 404.
+	var wavBuf bytes.Buffer
+	wavBuf.WriteString("RIFF")
+	_ = binary.Write(&wavBuf, binary.LittleEndian, uint32(36+3200))
+	wavBuf.WriteString("WAVEfmt ")
+	_ = binary.Write(&wavBuf, binary.LittleEndian, uint32(16))
+	_ = binary.Write(&wavBuf, binary.LittleEndian, uint16(1))
+	_ = binary.Write(&wavBuf, binary.LittleEndian, uint16(1))
+	_ = binary.Write(&wavBuf, binary.LittleEndian, uint32(8000))
+	_ = binary.Write(&wavBuf, binary.LittleEndian, uint32(16000))
+	_ = binary.Write(&wavBuf, binary.LittleEndian, uint16(2))
+	_ = binary.Write(&wavBuf, binary.LittleEndian, uint16(16))
+	wavBuf.WriteString("data")
+	_ = binary.Write(&wavBuf, binary.LittleEndian, uint32(3200))
+	wavBuf.Write(make([]byte, 3200))
+
+	var mpBody bytes.Buffer
+	mw := multipart.NewWriter(&mpBody)
+	_ = mw.WriteField("label", "配乐一")
+	fw, err := mw.CreateFormFile("file", "bgm.wav")
+	if err != nil {
+		t.Fatalf("CreateFormFile: %v", err)
+	}
+	_, _ = fw.Write(wavBuf.Bytes())
+	_ = mw.Close()
+
+	reqAudUp := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/hn/projects/"+projectID+"/handoffs/audio-assets", &mpBody)
+	reqAudUp.RemoteAddr = "127.0.0.1:12345"
+	reqAudUp.Header.Set("X-HN-Local-Request", "1")
+	reqAudUp.Header.Set("Content-Type", mw.FormDataContentType())
+	rec = httptest.NewRecorder()
+	HNUploadAudioAsset(rec, reqAudUp, projectID)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 audio upload, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var audEnv struct {
+		Code int                         `json:"code"`
+		Data service.HNAudioAssetSummary `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &audEnv); err != nil || audEnv.Code != 0 || audEnv.Data.AudioID == "" {
+		t.Fatalf("unexpected audio upload response: %s", rec.Body.String())
+	}
+
+	reqAudGet := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/hn/projects/"+projectID+"/handoffs/audio-assets/"+audEnv.Data.AudioID+"/content", nil)
+	reqAudGet.RemoteAddr = "127.0.0.1:12345"
+	reqAudGet.Header.Set("X-HN-Local-Request", "1")
+	rec = httptest.NewRecorder()
+	HNAudioAssetContent(rec, reqAudGet, projectID, audEnv.Data.AudioID)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "audio/wav" {
+		t.Fatalf("expected 200 audio/wav stream, got %d ct=%q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+
+	reqAudDel := httptest.NewRequest(http.MethodDelete, "http://127.0.0.1:8080/api/hn/projects/"+projectID+"/handoffs/audio-assets/"+audEnv.Data.AudioID, nil)
+	reqAudDel.RemoteAddr = "127.0.0.1:12345"
+	reqAudDel.Header.Set("X-HN-Local-Request", "1")
+	rec = httptest.NewRecorder()
+	HNDeleteAudioAsset(rec, reqAudDel, projectID, audEnv.Data.AudioID)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 audio delete, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 11. 503 when HN_PROJECTS_ROOT is unset.
 	t.Setenv("HN_PROJECTS_ROOT", "")
 	reqUnset := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/hn/projects/"+projectID+"/handoffs", nil)
 	reqUnset.RemoteAddr = "127.0.0.1:12345"

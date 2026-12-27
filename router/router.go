@@ -77,6 +77,33 @@ func New() *gin.Engine {
 		handler.HNRoughCutContent(c.Writer, c.Request, c.Param("projectId"), c.Param("handoffId"))
 	})
 	api.OPTIONS("/hn/projects/:projectId/handoffs/:handoffId/rough-cut", func(c *gin.Context) { handler.HNProviderOptions(c.Writer, c.Request, true) })
+	api.GET("/hn/projects/:projectId/handoffs/:handoffId/fcpxml", func(c *gin.Context) {
+		handler.HNFCPXMLContent(c.Writer, c.Request, c.Param("projectId"), c.Param("handoffId"))
+	})
+	api.OPTIONS("/hn/projects/:projectId/handoffs/:handoffId/fcpxml", func(c *gin.Context) { handler.HNProviderOptions(c.Writer, c.Request, true) })
+	api.GET("/hn/projects/:projectId/handoffs/:handoffId/subtitles", func(c *gin.Context) {
+		handler.HNSubtitlesContent(c.Writer, c.Request, c.Param("projectId"), c.Param("handoffId"))
+	})
+	api.OPTIONS("/hn/projects/:projectId/handoffs/:handoffId/subtitles", func(c *gin.Context) { handler.HNProviderOptions(c.Writer, c.Request, true) })
+	api.GET("/hn/projects/:projectId/handoffs/audio-assets", func(c *gin.Context) {
+		handler.HNListAudioAssets(c.Writer, c.Request, c.Param("projectId"))
+	})
+	api.POST("/hn/projects/:projectId/handoffs/audio-assets", func(c *gin.Context) {
+		handler.HNUploadAudioAsset(c.Writer, c.Request, c.Param("projectId"))
+	})
+	api.OPTIONS("/hn/projects/:projectId/handoffs/audio-assets", func(c *gin.Context) {
+		handler.HNProviderOptionsMethods(c.Writer, c.Request, http.MethodGet, http.MethodPost)
+	})
+	api.GET("/hn/projects/:projectId/handoffs/audio-assets/:audioId/content", func(c *gin.Context) {
+		handler.HNAudioAssetContent(c.Writer, c.Request, c.Param("projectId"), c.Param("audioId"))
+	})
+	api.OPTIONS("/hn/projects/:projectId/handoffs/audio-assets/:audioId/content", func(c *gin.Context) { handler.HNProviderOptions(c.Writer, c.Request, true) })
+	api.DELETE("/hn/projects/:projectId/handoffs/audio-assets/:audioId", func(c *gin.Context) {
+		handler.HNDeleteAudioAsset(c.Writer, c.Request, c.Param("projectId"), c.Param("audioId"))
+	})
+	api.OPTIONS("/hn/projects/:projectId/handoffs/audio-assets/:audioId", func(c *gin.Context) {
+		handler.HNProviderOptionsMethods(c.Writer, c.Request, http.MethodDelete)
+	})
 	api.GET("/hn/projects/:projectId/results/:resultId/content", func(c *gin.Context) {
 		handler.HNArchivedResultContent(c.Writer, c.Request, c.Param("projectId"), c.Param("resultId"))
 	})

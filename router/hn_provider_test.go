@@ -214,6 +214,50 @@ func TestHNProviderRoutesLogSuppressionAndCORS(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for missing rough-cut, got %d body=%s", rec.Code, rec.Body.String())
 	}
+
+	// 7. New FCPXML, subtitles, and audio-assets routes: CORS preflight + 200/404 + zero Gin log.
+	for _, tc := range []struct {
+		method string
+		path   string
+		reqHdr string
+	}{
+		{http.MethodGet, "/api/hn/projects/" + mediaProj + "/handoffs/h-1/fcpxml", "X-HN-Local-Request"},
+		{http.MethodGet, "/api/hn/projects/" + mediaProj + "/handoffs/h-1/subtitles", "X-HN-Local-Request"},
+		{http.MethodGet, "/api/hn/projects/" + mediaProj + "/handoffs/audio-assets", "X-HN-Local-Request"},
+		{http.MethodPost, "/api/hn/projects/" + mediaProj + "/handoffs/audio-assets", "Content-Type, X-HN-Local-Request"},
+		{http.MethodGet, "/api/hn/projects/" + mediaProj + "/handoffs/audio-assets/a-1/content", "X-HN-Local-Request, Range"},
+		{http.MethodDelete, "/api/hn/projects/" + mediaProj + "/handoffs/audio-assets/a-1", "X-HN-Local-Request"},
+	} {
+		opt := httptest.NewRequest(http.MethodOptions, "http://127.0.0.1:8080"+tc.path, nil)
+		opt.RemoteAddr = "127.0.0.1:12345"
+		opt.Header.Set("Origin", "http://127.0.0.1:3000")
+		opt.Header.Set("Access-Control-Request-Method", tc.method)
+		opt.Header.Set("Access-Control-Request-Headers", tc.reqHdr)
+		rec = httptest.NewRecorder()
+		r.ServeHTTP(rec, opt)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("expected 204 for OPTIONS %s (%s), got %d body=%s", tc.path, tc.method, rec.Code, rec.Body.String())
+		}
+	}
+
+	audList := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/hn/projects/"+mediaProj+"/handoffs/audio-assets", nil)
+	audList.RemoteAddr = "127.0.0.1:12345"
+	audList.Header.Set("X-HN-Local-Request", "1")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, audList)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"assets":[]`) {
+		t.Fatalf("expected 200 empty audio assets, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	fcpxml404 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/hn/projects/"+mediaProj+"/handoffs/missing/fcpxml", nil)
+	fcpxml404.RemoteAddr = "127.0.0.1:12345"
+	fcpxml404.Header.Set("X-HN-Local-Request", "1")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, fcpxml404)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing fcpxml, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
 	if strings.Contains(logBuf.String(), "/handoffs") {
 		t.Fatalf("handoff routes must suppress Gin default logger, got log: %s", logBuf.String())
 	}

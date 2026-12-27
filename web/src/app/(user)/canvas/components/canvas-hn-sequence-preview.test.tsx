@@ -7,6 +7,7 @@ import {
     HNJianyingDraftPanel,
     HNMainSequencePlaylistPlayer,
 } from "./canvas-hn-sequence-preview";
+import { DEFAULT_FINE_CUT_STATE, estimateFineCutTimeline } from "./canvas-hn-fine-cut-editor";
 
 function makeSnapshot(): HNWorkbenchSnapshot {
     return {
@@ -169,8 +170,10 @@ test("HNJianyingDraftPanel renders controls safely in SSR with zero implicit POS
         />
     );
     assert.ok(emptySeqHtml.includes('data-hn-jianying-panel="1"'));
-    assert.ok(emptySeqHtml.includes("同时用本机 FFmpeg 拼接粗剪预览 MP4"));
-    assert.ok(emptySeqHtml.includes("一键生成剪映草稿"));
+    assert.ok(emptySeqHtml.includes('data-hn-fine-cut-editor="1"'));
+    assert.ok(emptySeqHtml.includes("达芬奇 FCPXML 1.9"));
+    assert.ok(emptySeqHtml.includes("同时用本机 FFmpeg 生成粗剪/精剪成片 MP4"));
+    assert.ok(emptySeqHtml.includes("一键生成精剪与达芬奇交接包"));
     assert.ok(emptySeqHtml.includes("当前主序列为空"));
     assert.ok(emptySeqHtml.includes("disabled"));
 
@@ -178,11 +181,56 @@ test("HNJianyingDraftPanel renders controls safely in SSR with zero implicit POS
         <HNJianyingDraftPanel
             hnProjectId="proj-1"
             mainSequenceCount={2}
+            snapshot={makeSnapshot()}
             panelActive={true}
             request={trackingFetch}
         />
     );
     assert.ok(readyHtml.includes("16:9"));
+    assert.ok(readyHtml.includes("开场远景"));
+    assert.ok(readyHtml.includes("主角特写"));
     assert.equal(readyHtml.includes("当前主序列为空"), false);
     assert.equal(fetchCalls, 0);
+});
+
+test("estimateFineCutTimeline calculates trims, transition overlaps, and validation errors", () => {
+    const playlist = buildMainSequencePlaylist(makeSnapshot());
+    const valid = estimateFineCutTimeline(playlist, {
+        ...DEFAULT_FINE_CUT_STATE,
+        transitionType: "dissolve",
+        transitionDuration: 0.5,
+        clipDrafts: {
+            "seq-1": { trimIn: 0.5, trimOut: 4.0, subtitleText: "开场字幕" },
+            "seq-2": { subtitleText: "第二镜字幕" },
+        },
+        bgmAudioId: "aud-1",
+    });
+    assert.equal(valid.validationError, null);
+    // 3.5 + 6.0 - 0.5 = 9.0
+    assert.equal(valid.totalDurationSeconds, 9);
+    assert.equal(valid.subtitleCount, 2);
+    assert.equal(valid.clipEditsPayload.length, 2);
+    assert.deepEqual(valid.transitionPayload, { type: "dissolve", durationSeconds: 0.5 });
+    assert.equal(valid.audioMixPayload?.bgmAudioId, "aud-1");
+
+    const invalidTrim = estimateFineCutTimeline(playlist, {
+        ...DEFAULT_FINE_CUT_STATE,
+        clipDrafts: { "seq-1": { trimIn: 4.4, trimOut: 4.5 } },
+    });
+    assert.ok(invalidTrim.validationError?.includes("0.2s"));
+
+    const invalidTrans = estimateFineCutTimeline(playlist, {
+        ...DEFAULT_FINE_CUT_STATE,
+        transitionType: "fade",
+        transitionDuration: 1.5,
+        clipDrafts: { "seq-1": { trimIn: 0, trimOut: 2.0 } },
+    });
+    assert.ok(invalidTrans.validationError?.includes("40%"));
+
+    const invalidVoOffset = estimateFineCutTimeline(playlist, {
+        ...DEFAULT_FINE_CUT_STATE,
+        voiceoverAudioId: "aud-vo",
+        voiceoverOffsetSeconds: 12,
+    });
+    assert.ok(invalidVoOffset.validationError?.includes("总时长"));
 });

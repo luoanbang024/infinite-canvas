@@ -107,6 +107,51 @@ func HNProviderOptions(w http.ResponseWriter, r *http.Request, readOnly bool) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func HNProviderOptionsMethods(w http.ResponseWriter, r *http.Request, methods ...string) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !hnLocalRequest(w, r) {
+		return
+	}
+	if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.URL.RawQuery != "" {
+		FailWithStatus(w, http.StatusForbidden, "HN Provider 预检不接受凭据或查询参数")
+		return
+	}
+	reqMethod := r.Header.Get("Access-Control-Request-Method")
+	matched := false
+	for _, m := range methods {
+		if reqMethod == m {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		FailWithStatus(w, http.StatusForbidden, "HN Provider 接口只接受预期方法")
+		return
+	}
+	allowedHeaders := map[string]bool{"x-hn-local-request": true}
+	allowHeaderValue := "X-HN-Local-Request"
+	switch reqMethod {
+	case http.MethodPost:
+		allowedHeaders["content-type"] = true
+		allowHeaderValue = "Content-Type, X-HN-Local-Request"
+	case http.MethodGet:
+		allowedHeaders["range"] = true
+		allowHeaderValue = "X-HN-Local-Request, Range"
+	}
+	if reqHeaders := strings.TrimSpace(r.Header.Get("Access-Control-Request-Headers")); reqHeaders != "" {
+		for _, part := range strings.Split(reqHeaders, ",") {
+			name := strings.ToLower(strings.TrimSpace(part))
+			if name == "" || !allowedHeaders[name] {
+				FailWithStatus(w, http.StatusForbidden, "HN Provider 预检包含未授权请求头")
+				return
+			}
+		}
+	}
+	w.Header().Set("Access-Control-Allow-Methods", strings.Join(methods, ", "))
+	w.Header().Set("Access-Control-Allow-Headers", allowHeaderValue)
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func HNProviderStatus(w http.ResponseWriter, r *http.Request) {
 	if !hnProviderCommonGate(w, r, http.MethodGet, true) {
 		return

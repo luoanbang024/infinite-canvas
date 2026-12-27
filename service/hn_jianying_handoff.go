@@ -41,6 +41,8 @@ const (
 	hnHandoffConcatListFile     = "concat.txt"
 	hnHandoffStagingPrefix      = ".staging-"
 	hnHandoffMaxManifestBytes   = 256 << 10
+	hnHandoffMaxFCPXMLBytes     = 4 << 20
+	hnHandoffMaxSubtitlesBytes  = 2 << 20
 	hnHandoffMaxRoughCutBytes   = 512 << 20
 	hnHandoffFFmpegTimeout      = 60 * time.Second
 	hnHandoffMaxCmdDirLen       = 220
@@ -62,22 +64,32 @@ var hnResolveFFmpegExecutable = func() (string, bool) {
 
 // HNHandoffSummary contains only project-relative paths and non-secret metadata.
 type HNHandoffSummary struct {
-	HandoffID                string  `json:"handoffId"`
-	ProjectID                string  `json:"projectId"`
-	DraftName                string  `json:"draftName"`
-	AspectRatio              string  `json:"aspectRatio"`
-	ItemCount                int     `json:"itemCount"`
-	TotalDurationSeconds     float64 `json:"totalDurationSeconds"`
-	DurationEstimated        bool    `json:"durationEstimated"`
-	DraftRelativePath        string  `json:"draftRelativePath"`
-	DraftContentRelativePath string  `json:"draftContentRelativePath"`
-	DraftMetaRelativePath    string  `json:"draftMetaRelativePath"`
-	RoughCutGenerated        bool    `json:"roughCutGenerated"`
-	RoughCutRelativePath     string  `json:"roughCutRelativePath,omitempty"`
-	RoughCutByteLength       int64   `json:"roughCutByteLength,omitempty"`
-	RoughCutSHA256           string  `json:"roughCutSha256,omitempty"`
-	RoughCutNote             string  `json:"roughCutNote,omitempty"`
-	CreatedAt                string  `json:"createdAt"`
+	HandoffID                 string  `json:"handoffId"`
+	ProjectID                 string  `json:"projectId"`
+	DraftName                 string  `json:"draftName"`
+	AspectRatio               string  `json:"aspectRatio"`
+	FPS                       int     `json:"fps,omitempty"`
+	ItemCount                 int     `json:"itemCount"`
+	TotalDurationSeconds      float64 `json:"totalDurationSeconds"`
+	DurationEstimated         bool    `json:"durationEstimated"`
+	DraftRelativePath         string  `json:"draftRelativePath"`
+	DraftContentRelativePath  string  `json:"draftContentRelativePath"`
+	DraftMetaRelativePath     string  `json:"draftMetaRelativePath"`
+	FCPXMLRelativePath        string  `json:"fcpxmlRelativePath,omitempty"`
+	SubtitlesRelativePath     string  `json:"subtitlesRelativePath,omitempty"`
+	FineCutApplied            bool    `json:"fineCutApplied,omitempty"`
+	TransitionType            string  `json:"transitionType,omitempty"`
+	TransitionDurationSeconds float64 `json:"transitionDurationSeconds,omitempty"`
+	SubtitleCount             int     `json:"subtitleCount,omitempty"`
+	BurnSubtitles             bool    `json:"burnSubtitles,omitempty"`
+	HasBGM                    bool    `json:"hasBgm,omitempty"`
+	HasVoiceover              bool    `json:"hasVoiceover,omitempty"`
+	RoughCutGenerated         bool    `json:"roughCutGenerated"`
+	RoughCutRelativePath      string  `json:"roughCutRelativePath,omitempty"`
+	RoughCutByteLength        int64   `json:"roughCutByteLength,omitempty"`
+	RoughCutSHA256            string  `json:"roughCutSha256,omitempty"`
+	RoughCutNote              string  `json:"roughCutNote,omitempty"`
+	CreatedAt                 string  `json:"createdAt"`
 }
 
 // HNHandoffListResponse reports ffmpeg availability and all published handoffs for a project.
@@ -87,11 +99,17 @@ type HNHandoffListResponse struct {
 	Handoffs        []HNHandoffSummary `json:"handoffs"`
 }
 
-// HNCreateJianyingDraftInput carries validated options for creating a Jianying Pro draft package.
+// HNCreateJianyingDraftInput carries validated options for creating a DaVinci FCPXML 1.9 +
+// FFmpeg fine-cut + legacy Jianying 5.9 plaintext handoff package.
 type HNCreateJianyingDraftInput struct {
-	DraftName       string `json:"draftName"`
-	AspectRatio     string `json:"aspectRatio"`
-	IncludeRoughCut bool   `json:"includeRoughCut"`
+	DraftName       string               `json:"draftName"`
+	AspectRatio     string               `json:"aspectRatio"`
+	FPS             int                  `json:"fps,omitempty"`
+	IncludeRoughCut bool                 `json:"includeRoughCut"`
+	Clips           []HNHandoffClipEdit  `json:"clips,omitempty"`
+	Transition      *HNHandoffTransition `json:"transition,omitempty"`
+	BurnSubtitles   bool                 `json:"burnSubtitles,omitempty"`
+	AudioMix        *HNHandoffAudioMix   `json:"audioMix,omitempty"`
 }
 
 type hnJianyingCanvasConfig struct {
@@ -527,8 +545,9 @@ func generateHNRoughCut(ctx context.Context, ffmpegBin, stagingDir string, clipF
 }
 
 // CreateHNJianyingDraft reads the main sequence strictly read-only, stages a verified
-// Jianying Pro draft package under exports/jianying-drafts/<handoffId>, optionally generates
-// an FFmpeg rough-cut preview MP4, and publishes atomically without touching exports/commands-v1/.
+// handoff package (FCPXML 1.9 for DaVinci Resolve, optional SRT subtitles, legacy Jianying 5.9
+// plaintext draft, and optional FFmpeg rough-cut/fine-cut preview MP4) under
+// exports/jianying-drafts/<handoffId>, and publishes atomically without touching exports/commands-v1/.
 func CreateHNJianyingDraft(ctx context.Context, root, projectID string, input HNCreateJianyingDraftInput) (HNHandoffSummary, error) {
 	if !validHNReferenceName(projectID) {
 		return HNHandoffSummary{}, ErrHNHandoffInput
@@ -541,6 +560,59 @@ func CreateHNJianyingDraft(ctx context.Context, root, projectID string, input HN
 	if err != nil {
 		return HNHandoffSummary{}, err
 	}
+	fps, err := normalizeHNFPS(input.FPS)
+	if err != nil {
+		return HNHandoffSummary{}, err
+	}
+	transType, transDur, err := normalizeHNTransition(input.Transition)
+	if err != nil {
+		return HNHandoffSummary{}, err
+	}
+
+	origVol := 1.0
+	var bgmAudioID, voAudioID string
+	bgmVol := hnHandoffDefaultBGMVolume
+	bgmLoop := true
+	bgmFadeOut := hnHandoffDefaultBGMFadeOut
+	voVol := 1.0
+	voOffset := 0.0
+	if input.AudioMix != nil {
+		if origVol, err = validateHNVolume(input.AudioMix.OriginalVolume, 1.0); err != nil {
+			return HNHandoffSummary{}, err
+		}
+		bgmAudioID = strings.TrimSpace(input.AudioMix.BgmAudioID)
+		if bgmAudioID != "" && !validHNReferenceName(bgmAudioID) {
+			return HNHandoffSummary{}, ErrHNHandoffInput
+		}
+		if bgmVol, err = validateHNVolume(input.AudioMix.BgmVolume, hnHandoffDefaultBGMVolume); err != nil {
+			return HNHandoffSummary{}, err
+		}
+		if input.AudioMix.BgmLoop != nil {
+			bgmLoop = *input.AudioMix.BgmLoop
+		}
+		if input.AudioMix.BgmFadeOutSeconds != nil {
+			f := *input.AudioMix.BgmFadeOutSeconds
+			if math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 10 {
+				return HNHandoffSummary{}, ErrHNHandoffInput
+			}
+			bgmFadeOut = math.Round(f*1000) / 1000
+		}
+		voAudioID = strings.TrimSpace(input.AudioMix.VoiceoverAudioID)
+		if voAudioID != "" && !validHNReferenceName(voAudioID) {
+			return HNHandoffSummary{}, ErrHNHandoffInput
+		}
+		if voVol, err = validateHNVolume(input.AudioMix.VoiceoverVolume, 1.0); err != nil {
+			return HNHandoffSummary{}, err
+		}
+		if input.AudioMix.VoiceoverOffsetSeconds != nil {
+			off := *input.AudioMix.VoiceoverOffsetSeconds
+			if math.IsNaN(off) || math.IsInf(off, 0) || off < 0 || off > 36000 {
+				return HNHandoffSummary{}, ErrHNHandoffInput
+			}
+			voOffset = math.Round(off*1000) / 1000
+		}
+	}
+
 	if strings.TrimSpace(root) == "" {
 		return HNHandoffSummary{}, ErrHNHandoffNotFound
 	}
@@ -562,12 +634,14 @@ func CreateHNJianyingDraft(ctx context.Context, root, projectID string, input HN
 		return HNHandoffSummary{}, err
 	}
 	items := make([]foundation.SequenceItem, 0, len(seqRows))
+	seqByID := make(map[string]bool, len(seqRows))
 	for _, raw := range seqRows {
 		var item foundation.SequenceItem
 		if json.Unmarshal(raw, &item) != nil || item.ProjectID != projectID || item.SequenceID != "main" {
 			continue
 		}
 		items = append(items, item)
+		seqByID[item.ID] = true
 	}
 	if len(items) == 0 {
 		return HNHandoffSummary{}, ErrHNHandoffEmptySequence
@@ -578,6 +652,28 @@ func CreateHNJianyingDraft(ctx context.Context, root, projectID string, input HN
 		}
 		return items[i].ID < items[j].ID
 	})
+
+	clipEditsByItem := make(map[string]HNHandoffClipEdit, len(input.Clips))
+	for _, ce := range input.Clips {
+		id := strings.TrimSpace(ce.SequenceItemID)
+		if id == "" || !seqByID[id] {
+			return HNHandoffSummary{}, ErrHNHandoffInput
+		}
+		if _, dup := clipEditsByItem[id]; dup {
+			return HNHandoffSummary{}, ErrHNHandoffInput
+		}
+		clipEditsByItem[id] = ce
+	}
+
+	shotLabels := make(map[string]string)
+	if shotRows, shotErr := w.List("shots"); shotErr == nil {
+		for _, raw := range shotRows {
+			var s foundation.Shot
+			if json.Unmarshal(raw, &s) == nil && s.ProjectID == projectID {
+				shotLabels[s.ID] = s.Label
+			}
+		}
+	}
 
 	resultRows, err := w.List("results")
 	if err != nil {
@@ -604,6 +700,7 @@ func CreateHNJianyingDraft(ctx context.Context, root, projectID string, input HN
 	}
 
 	type resolvedClip struct {
+		item   foundation.SequenceItem
 		result foundation.Result
 		ext    string
 	}
@@ -621,7 +718,100 @@ func CreateHNJianyingDraft(ctx context.Context, root, projectID string, input HN
 		if !ok {
 			return HNHandoffSummary{}, ErrHNHandoffEmptySequence
 		}
-		clips = append(clips, resolvedClip{result: res, ext: ext})
+		clips = append(clips, resolvedClip{item: item, result: res, ext: ext})
+	}
+
+	// Pre-validate per-clip trims, subtitles, and timeline transitions before staging files.
+	durationEstimated := false
+	resolvedPlanClips := make([]hnResolvedFineCutClip, 0, len(clips))
+	anyTrimApplied := false
+	for idx, clip := range clips {
+		clipFileName := fmt.Sprintf("%03d_%s%s", idx+1, clip.result.ID, clip.ext)
+		sourceDur := float64(hnHandoffFallbackClipMicros) / 1_000_000
+		if clip.result.DurationSeconds != nil && !math.IsNaN(*clip.result.DurationSeconds) && !math.IsInf(*clip.result.DurationSeconds, 0) && *clip.result.DurationSeconds > 0 {
+			rounded := math.Round(*clip.result.DurationSeconds*1000) / 1000
+			if rounded > 0 {
+				sourceDur = rounded
+			} else {
+				durationEstimated = true
+			}
+		} else {
+			durationEstimated = true
+		}
+
+		trimIn := 0.0
+		trimOut := sourceDur
+		subtitleText := ""
+		trimApplied := false
+		if edit, ok := clipEditsByItem[clip.item.ID]; ok {
+			if edit.TrimInSeconds != nil {
+				v := *edit.TrimInSeconds
+				if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v >= sourceDur {
+					return HNHandoffSummary{}, ErrHNHandoffInput
+				}
+				trimIn = math.Round(v*1000) / 1000
+			}
+			if edit.TrimOutSeconds != nil {
+				v := *edit.TrimOutSeconds
+				if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > sourceDur+0.05 {
+					return HNHandoffSummary{}, ErrHNHandoffInput
+				}
+				if v > sourceDur {
+					v = sourceDur
+				}
+				trimOut = math.Round(v*1000) / 1000
+			}
+			if trimOut-trimIn < hnHandoffMinClipDurSec-0.001 {
+				return HNHandoffSummary{}, ErrHNHandoffInput
+			}
+			if trimIn > 0.001 || (sourceDur-trimOut) > 0.001 {
+				trimApplied = true
+				anyTrimApplied = true
+			}
+			sub, subErr := normalizeHNSubtitleText(edit.SubtitleText)
+			if subErr != nil {
+				return HNHandoffSummary{}, subErr
+			}
+			subtitleText = sub
+		}
+
+		label := strings.TrimSpace(shotLabels[clip.item.ShotID])
+		if label == "" {
+			label = fmt.Sprintf("镜%d", idx+1)
+		}
+		resolvedPlanClips = append(resolvedPlanClips, hnResolvedFineCutClip{
+			SequenceItemID: clip.item.ID,
+			ResultID:       clip.result.ID,
+			ShotID:         clip.item.ShotID,
+			ShotLabel:      label,
+			ClipFileName:   clipFileName,
+			SourceDuration: sourceDur,
+			TrimIn:         trimIn,
+			TrimOut:        trimOut,
+			EffectiveDur:   math.Round((trimOut-trimIn)*1000) / 1000,
+			HasAudio:       true,
+			SubtitleText:   subtitleText,
+			TrimApplied:    trimApplied,
+		})
+	}
+
+	layoutClips, subtitleCues, totalDurationSec, err := computeHNTimelineLayout(resolvedPlanClips, transType, transDur)
+	if err != nil {
+		return HNHandoffSummary{}, err
+	}
+	if voAudioID != "" && voOffset >= totalDurationSec-0.05 {
+		return HNHandoffSummary{}, ErrHNHandoffInput
+	}
+
+	if bgmAudioID != "" {
+		if _, _, err := resolveHNAudioAssetVerified(w, projectID, bgmAudioID); err != nil {
+			return HNHandoffSummary{}, err
+		}
+	}
+	if voAudioID != "" {
+		if _, _, err := resolveHNAudioAssetVerified(w, projectID, voAudioID); err != nil {
+			return HNHandoffSummary{}, err
+		}
 	}
 
 	draftsDir, err := w.Resolve(hnJianyingDraftsRelDir)
@@ -654,60 +844,148 @@ func CreateHNJianyingDraft(ctx context.Context, root, projectID string, input HN
 		return HNHandoffSummary{}, err
 	}
 
+	var bgmTrack *hnResolvedAudioTrack
+	var voTrack *hnResolvedAudioTrack
+	if bgmAudioID != "" || voAudioID != "" {
+		stagingAudioDir := filepath.Join(stagingDir, "audio")
+		if err = os.Mkdir(stagingAudioDir, 0700); err != nil {
+			return HNHandoffSummary{}, err
+		}
+		if bgmAudioID != "" {
+			asset, fileName, copyErr := copyVerifiedHNAudioForHandoff(w, projectID, bgmAudioID, stagingAudioDir, "bgm")
+			if copyErr != nil {
+				return HNHandoffSummary{}, copyErr
+			}
+			bgmTrack = &hnResolvedAudioTrack{
+				Asset:    asset,
+				FileName: fileName,
+				Volume:   bgmVol,
+				Loop:     bgmLoop,
+				FadeOut:  bgmFadeOut,
+			}
+		}
+		if voAudioID != "" {
+			asset, fileName, copyErr := copyVerifiedHNAudioForHandoff(w, projectID, voAudioID, stagingAudioDir, "vo")
+			if copyErr != nil {
+				return HNHandoffSummary{}, copyErr
+			}
+			voTrack = &hnResolvedAudioTrack{
+				Asset:    asset,
+				FileName: fileName,
+				Volume:   voVol,
+				Offset:   voOffset,
+			}
+		}
+	}
+
 	videos := make([]hnJianyingVideoMaterial, 0, len(clips))
 	segments := make([]hnJianyingSegment, 0, len(clips))
 	clipFileNames := make([]string, 0, len(clips))
-	var cursorMicros int64
-	durationEstimated := false
+	fcpxmlClips := make([]hnFCPXMLClipSpec, 0, len(clips))
 
+	_, ffprobeAvailable := hnResolveFFprobeExecutable()
 	for idx, clip := range clips {
-		clipFileName := fmt.Sprintf("%03d_%s%s", idx+1, clip.result.ID, clip.ext)
-		dstClipPath := filepath.Join(stagingMediaDir, clipFileName)
+		lc := &layoutClips[idx]
+		dstClipPath := filepath.Join(stagingMediaDir, lc.ClipFileName)
 		if err = copyVerifiedHNClip(w, clip.result.ArchivedRelativePath, clip.result.ByteLength, clip.result.SHA256, dstClipPath); err != nil {
 			return HNHandoffSummary{}, err
 		}
-		clipFileNames = append(clipFileNames, clipFileName)
-
-		clipMicros := hnHandoffFallbackClipMicros
-		if clip.result.DurationSeconds != nil && !math.IsNaN(*clip.result.DurationSeconds) && !math.IsInf(*clip.result.DurationSeconds, 0) && *clip.result.DurationSeconds > 0 {
-			rounded := int64(math.Round(*clip.result.DurationSeconds * 1_000_000))
-			if rounded > 0 {
-				clipMicros = rounded
-			} else {
-				durationEstimated = true
+		if ffprobeAvailable {
+			probeInfo := probeHNMediaWithFFprobe(ctx, dstClipPath)
+			if probeInfo.HasVideo {
+				lc.HasAudio = probeInfo.HasAudio
 			}
-		} else {
-			durationEstimated = true
+		}
+		clipFileNames = append(clipFileNames, lc.ClipFileName)
+
+		sourceMicros := int64(math.Round(lc.SourceDuration * 1_000_000))
+		trimInMicros := int64(math.Round(lc.TrimIn * 1_000_000))
+		effMicros := int64(math.Round(lc.EffectiveDur * 1_000_000))
+		startMicros := int64(math.Round(lc.TimelineStart * 1_000_000))
+		if effMicros <= 0 {
+			effMicros = hnHandoffFallbackClipMicros
 		}
 
 		materialID := uuid.NewString()
 		segmentID := uuid.NewString()
-		finalClipPath := filepath.ToSlash(filepath.Join(finalDir, "media", clipFileName))
+		finalClipAbsPath := filepath.Join(finalDir, "media", lc.ClipFileName)
 		videos = append(videos, hnJianyingVideoMaterial{
 			ID:           materialID,
-			Path:         finalClipPath,
-			Duration:     clipMicros,
+			Path:         filepath.ToSlash(finalClipAbsPath),
+			Duration:     sourceMicros,
 			Type:         "video",
-			MaterialName: clipFileName,
+			MaterialName: lc.ClipFileName,
 		})
 		segments = append(segments, hnJianyingSegment{
 			ID:              segmentID,
 			MaterialID:      materialID,
-			TargetTimerange: hnJianyingTimeRange{Start: cursorMicros, Duration: clipMicros},
-			SourceTimerange: hnJianyingTimeRange{Start: 0, Duration: clipMicros},
+			TargetTimerange: hnJianyingTimeRange{Start: startMicros, Duration: effMicros},
+			SourceTimerange: hnJianyingTimeRange{Start: trimInMicros, Duration: effMicros},
 			Speed:           1.0,
 		})
-		cursorMicros += clipMicros
+		fcpxmlClips = append(fcpxmlClips, hnFCPXMLClipSpec{
+			Name:              lc.ShotLabel,
+			FileName:          lc.ClipFileName,
+			FinalAbsPath:      finalClipAbsPath,
+			SourceDurationSec: lc.SourceDuration,
+			TrimInSec:         lc.TrimIn,
+			EffectiveDurSec:   lc.EffectiveDur,
+			TimelineStartSec:  lc.TimelineStart,
+			HasAudio:          lc.HasAudio,
+		})
 	}
 
+	fcpxmlAudioTracks := make([]hnFCPXMLAudioTrackSpec, 0, 2)
+	if bgmTrack != nil {
+		srcDur := totalDurationSec
+		if bgmTrack.Asset.DurationSeconds != nil && *bgmTrack.Asset.DurationSeconds > 0 {
+			srcDur = *bgmTrack.Asset.DurationSeconds
+		}
+		clipDur := totalDurationSec
+		if !bgmTrack.Loop && srcDur < clipDur {
+			clipDur = srcDur
+		}
+		fcpxmlAudioTracks = append(fcpxmlAudioTracks, hnFCPXMLAudioTrackSpec{
+			Name:            bgmTrack.Asset.Label,
+			FileName:        bgmTrack.FileName,
+			FinalAbsPath:    filepath.Join(finalDir, "audio", bgmTrack.FileName),
+			DurationSec:     srcDur,
+			TimelineStart:   0,
+			ClipDurationSec: clipDur,
+			Volume:          bgmTrack.Volume,
+			Lane:            -1,
+			Role:            "music",
+		})
+	}
+	if voTrack != nil {
+		srcDur := totalDurationSec
+		if voTrack.Asset.DurationSeconds != nil && *voTrack.Asset.DurationSeconds > 0 {
+			srcDur = *voTrack.Asset.DurationSeconds
+		}
+		remaining := math.Max(0.1, totalDurationSec-voTrack.Offset)
+		clipDur := math.Min(srcDur, remaining)
+		fcpxmlAudioTracks = append(fcpxmlAudioTracks, hnFCPXMLAudioTrackSpec{
+			Name:            voTrack.Asset.Label,
+			FileName:        voTrack.FileName,
+			FinalAbsPath:    filepath.Join(finalDir, "audio", voTrack.FileName),
+			DurationSec:     srcDur,
+			TimelineStart:   voTrack.Offset,
+			ClipDurationSec: clipDur,
+			Volume:          voTrack.Volume,
+			Lane:            -2,
+			Role:            "dialogue",
+		})
+	}
+
+	totalMicros := int64(math.Round(totalDurationSec * 1_000_000))
 	draftContent := hnJianyingDraftContent{
 		CanvasConfig: hnJianyingCanvasConfig{
 			Width:  width,
 			Height: height,
 			Ratio:  aspectRatio,
 		},
-		Duration: cursorMicros,
-		FPS:      30,
+		Duration: totalMicros,
+		FPS:      fps,
 		Materials: hnJianyingMaterials{
 			Videos: videos,
 			Audios: []any{},
@@ -739,19 +1017,66 @@ func CreateHNJianyingDraft(ctx context.Context, root, projectID string, input HN
 		return HNHandoffSummary{}, err
 	}
 
+	effectiveTransType := "none"
+	effectiveTransDur := 0.0
+	if transType != "none" && len(layoutClips) > 1 {
+		effectiveTransType = transType
+		effectiveTransDur = transDur
+	}
+
+	fcpxmlBytes := buildHNFCPXML19(hnFCPXMLBuildInput{
+		ProjectName:    draftName,
+		Width:          width,
+		Height:         height,
+		FPS:            fps,
+		TotalDuration:  totalDurationSec,
+		Clips:          fcpxmlClips,
+		TransitionType: effectiveTransType,
+		TransitionDur:  effectiveTransDur,
+		AudioTracks:    fcpxmlAudioTracks,
+	})
+	if err = os.WriteFile(filepath.Join(stagingDir, hnHandoffFCPXMLFile), fcpxmlBytes, 0600); err != nil {
+		return HNHandoffSummary{}, err
+	}
+
+	subtitlesRelPath := ""
+	if srtBytes := buildHNSRTSubtitles(subtitleCues); len(srtBytes) > 0 {
+		if err = os.WriteFile(filepath.Join(stagingDir, hnHandoffSubtitlesFile), srtBytes, 0600); err != nil {
+			return HNHandoffSummary{}, err
+		}
+		subtitlesRelPath = hnJianyingDraftsRelDir + "/" + handoffID + "/" + hnHandoffSubtitlesFile
+	}
+
+	needsFilter := anyTrimApplied ||
+		effectiveTransType != "none" ||
+		(input.BurnSubtitles && len(subtitleCues) > 0) ||
+		bgmTrack != nil ||
+		voTrack != nil ||
+		math.Abs(origVol-1.0) > 0.001
+
 	draftRelDir := hnJianyingDraftsRelDir + "/" + handoffID
 	summary := HNHandoffSummary{
-		HandoffID:                handoffID,
-		ProjectID:                projectID,
-		DraftName:                draftName,
-		AspectRatio:              aspectRatio,
-		ItemCount:                len(clips),
-		TotalDurationSeconds:     float64(cursorMicros) / 1_000_000,
-		DurationEstimated:        durationEstimated,
-		DraftRelativePath:        draftRelDir,
-		DraftContentRelativePath: draftRelDir + "/" + hnHandoffDraftContentFile,
-		DraftMetaRelativePath:    draftRelDir + "/" + hnHandoffDraftMetaFile,
-		CreatedAt:                now.Format(time.RFC3339Nano),
+		HandoffID:                 handoffID,
+		ProjectID:                 projectID,
+		DraftName:                 draftName,
+		AspectRatio:               aspectRatio,
+		FPS:                       fps,
+		ItemCount:                 len(clips),
+		TotalDurationSeconds:      totalDurationSec,
+		DurationEstimated:         durationEstimated,
+		DraftRelativePath:         draftRelDir,
+		DraftContentRelativePath:  draftRelDir + "/" + hnHandoffDraftContentFile,
+		DraftMetaRelativePath:     draftRelDir + "/" + hnHandoffDraftMetaFile,
+		FCPXMLRelativePath:        draftRelDir + "/" + hnHandoffFCPXMLFile,
+		SubtitlesRelativePath:     subtitlesRelPath,
+		FineCutApplied:            needsFilter,
+		TransitionType:            effectiveTransType,
+		TransitionDurationSeconds: effectiveTransDur,
+		SubtitleCount:             len(subtitleCues),
+		BurnSubtitles:             input.BurnSubtitles && len(subtitleCues) > 0,
+		HasBGM:                    bgmTrack != nil,
+		HasVoiceover:              voTrack != nil,
+		CreatedAt:                 now.Format(time.RFC3339Nano),
 	}
 
 	if input.IncludeRoughCut {
@@ -759,6 +1084,31 @@ func CreateHNJianyingDraft(ctx context.Context, root, projectID string, input HN
 		if !ok {
 			summary.RoughCutGenerated = false
 			summary.RoughCutNote = "FFMPEG_UNAVAILABLE"
+		} else if needsFilter {
+			plan := hnFineCutPlan{
+				Width:          width,
+				Height:         height,
+				FPS:            fps,
+				Clips:          layoutClips,
+				TransitionType: effectiveTransType,
+				TransitionDur:  effectiveTransDur,
+				BurnSubtitles:  input.BurnSubtitles && len(subtitleCues) > 0,
+				SubtitleCues:   subtitleCues,
+				OriginalVolume: origVol,
+				BGM:            bgmTrack,
+				Voiceover:      voTrack,
+				TotalDuration:  totalDurationSec,
+				NeedsFilter:    true,
+			}
+			if size, sum, note, generated := generateHNFineCut(ctx, ffmpegBin, stagingDir, plan); generated {
+				summary.RoughCutGenerated = true
+				summary.RoughCutRelativePath = draftRelDir + "/" + hnHandoffRoughCutFile
+				summary.RoughCutByteLength = size
+				summary.RoughCutSHA256 = sum
+			} else {
+				summary.RoughCutGenerated = false
+				summary.RoughCutNote = note
+			}
 		} else if size, sum, note, generated := generateHNRoughCut(ctx, ffmpegBin, stagingDir, clipFileNames); generated {
 			summary.RoughCutGenerated = true
 			summary.RoughCutRelativePath = draftRelDir + "/" + hnHandoffRoughCutFile
@@ -780,8 +1130,7 @@ func CreateHNJianyingDraft(ctx context.Context, root, projectID string, input HN
 	return summary, nil
 }
 
-// OpenHNRoughCutMedia opens a verified rough-cut-preview.mp4 strictly read-only.
-func OpenHNRoughCutMedia(root, projectID, handoffID string) (*os.File, int64, string, error) {
+func openVerifiedHNHandoffFile(root, projectID, handoffID, fileName, mimeType string, maxBytes int64) (*os.File, int64, string, error) {
 	if !validHNReferenceName(projectID) || !validHNReferenceName(handoffID) {
 		return nil, 0, "", ErrHNHandoffInput
 	}
@@ -800,7 +1149,7 @@ func OpenHNRoughCutMedia(root, projectID, handoffID string) (*os.File, int64, st
 	}
 	defer w.Close()
 
-	relPath := hnJianyingDraftsRelDir + "/" + handoffID + "/" + hnHandoffRoughCutFile
+	relPath := hnJianyingDraftsRelDir + "/" + handoffID + "/" + fileName
 	path, err := w.Resolve(relPath)
 	if err != nil {
 		return nil, 0, "", foundation.ErrPlacementIntegrity
@@ -812,7 +1161,7 @@ func OpenHNRoughCutMedia(root, projectID, handoffID string) (*os.File, int64, st
 		}
 		return nil, 0, "", foundation.ErrPlacementIntegrity
 	}
-	if !linfo.Mode().IsRegular() || linfo.Size() <= 0 || linfo.Size() > hnHandoffMaxRoughCutBytes {
+	if !linfo.Mode().IsRegular() || linfo.Size() <= 0 || linfo.Size() > maxBytes {
 		return nil, 0, "", foundation.ErrPlacementIntegrity
 	}
 	f, err := os.Open(path)
@@ -823,9 +1172,24 @@ func OpenHNRoughCutMedia(root, projectID, handoffID string) (*os.File, int64, st
 		return nil, 0, "", foundation.ErrPlacementIntegrity
 	}
 	finfo, err := f.Stat()
-	if err != nil || !finfo.Mode().IsRegular() || finfo.Size() <= 0 || finfo.Size() > hnHandoffMaxRoughCutBytes || !os.SameFile(linfo, finfo) {
+	if err != nil || !finfo.Mode().IsRegular() || finfo.Size() <= 0 || finfo.Size() > maxBytes || !os.SameFile(linfo, finfo) {
 		f.Close()
 		return nil, 0, "", foundation.ErrPlacementIntegrity
 	}
-	return f, finfo.Size(), "video/mp4", nil
+	return f, finfo.Size(), mimeType, nil
+}
+
+// OpenHNRoughCutMedia opens a verified rough-cut-preview.mp4 strictly read-only.
+func OpenHNRoughCutMedia(root, projectID, handoffID string) (*os.File, int64, string, error) {
+	return openVerifiedHNHandoffFile(root, projectID, handoffID, hnHandoffRoughCutFile, "video/mp4", hnHandoffMaxRoughCutBytes)
+}
+
+// OpenHNFCPXMLFile opens a verified timeline.fcpxml strictly read-only.
+func OpenHNFCPXMLFile(root, projectID, handoffID string) (*os.File, int64, string, error) {
+	return openVerifiedHNHandoffFile(root, projectID, handoffID, hnHandoffFCPXMLFile, "application/xml; charset=utf-8", hnHandoffMaxFCPXMLBytes)
+}
+
+// OpenHNSubtitlesFile opens a verified subtitles.srt strictly read-only.
+func OpenHNSubtitlesFile(root, projectID, handoffID string) (*os.File, int64, string, error) {
+	return openVerifiedHNHandoffFile(root, projectID, handoffID, hnHandoffSubtitlesFile, "application/x-subrip; charset=utf-8", hnHandoffMaxSubtitlesBytes)
 }
