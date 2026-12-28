@@ -65,15 +65,17 @@ type HNStoryboardDraft struct {
 	UpdatedAt   string             `json:"updatedAt"`
 }
 
-// HNStoryboardStatusResponse combines read-only Gemini CLI status with any saved project storyboard.
+// HNStoryboardStatusResponse combines read-only AI Studio / Gemini CLI status with any saved project storyboard.
 type HNStoryboardStatusResponse struct {
 	ProjectID string             `json:"projectId"`
+	AIStudio  HNAIStudioStatus   `json:"aiStudio"`
 	CLI       HNGeminiCLIStatus  `json:"cli"`
 	Draft     *HNStoryboardDraft `json:"draft,omitempty"`
 }
 
-// HNStoryboardBreakdownInput triggers a headless Gemini CLI script-to-storyboard breakdown.
+// HNStoryboardBreakdownInput triggers a script-to-storyboard breakdown via AI Studio API (default) or Gemini CLI.
 type HNStoryboardBreakdownInput struct {
+	Provider        string `json:"provider,omitempty"`
 	ScriptText      string `json:"scriptText"`
 	TargetShotCount int    `json:"targetShotCount,omitempty"`
 	AspectRatio     string `json:"aspectRatio,omitempty"`
@@ -451,13 +453,14 @@ func writeSavedHNStoryboardDraft(w *foundation.Workspace, draft HNStoryboardDraf
 	return nil
 }
 
-// GetHNStoryboardStatus inspects Gemini CLI readiness and any saved storyboard draft strictly read-only.
+// GetHNStoryboardStatus inspects AI Studio / Gemini CLI readiness and any saved storyboard draft strictly read-only.
 func GetHNStoryboardStatus(root, projectID string) (HNStoryboardStatusResponse, error) {
 	if !validHNReferenceName(projectID) {
 		return HNStoryboardStatusResponse{}, ErrHNStoryboardInput
 	}
 	resp := HNStoryboardStatusResponse{
 		ProjectID: projectID,
+		AIStudio:  InspectHNAIStudioStatus(),
 		CLI:       InspectHNGeminiCLIStatus(root),
 	}
 	if strings.TrimSpace(root) == "" {
@@ -498,7 +501,8 @@ func buildHNGeminiStoryboardPrompt(scriptText string, targetShotCount int, aspec
 	return b.String()
 }
 
-// BreakdownHNStoryboardWithGeminiCLI invokes local Gemini CLI headless mode using the selected Google Pro profile.
+// BreakdownHNStoryboardWithGeminiCLI executes script-to-storyboard breakdown via AI Studio API (default)
+// or local Gemini CLI, returning a strictly validated storyboard draft.
 func BreakdownHNStoryboardWithGeminiCLI(ctx context.Context, root, projectID string, input HNStoryboardBreakdownInput) (HNStoryboardDraft, error) {
 	if !validHNReferenceName(projectID) {
 		return HNStoryboardDraft{}, ErrHNStoryboardInput
@@ -522,36 +526,60 @@ func BreakdownHNStoryboardWithGeminiCLI(ctx context.Context, root, projectID str
 	if err != nil {
 		return HNStoryboardDraft{}, ErrHNStoryboardInput
 	}
-	model, err := normalizeHNGeminiModel(input.Model)
-	if err != nil {
-		return HNStoryboardDraft{}, err
-	}
-	profile, err := normalizeHNGeminiProfile(input.Profile)
-	if err != nil {
-		return HNStoryboardDraft{}, err
-	}
 
-	cliBin, ok := hnResolveGeminiCLIExecutable()
-	if !ok {
-		return HNStoryboardDraft{}, ErrHNStoryboardUnavailable
+	provider := strings.TrimSpace(input.Provider)
+	if provider == "" {
+		provider = "ai-studio"
 	}
-	profileHome := resolveHNGeminiProfileHome(root, profile)
-	if !hasHNGeminiOAuthCreds(profileHome) {
-		return HNStoryboardDraft{}, ErrHNStoryboardAuthRequired
+	if provider != "ai-studio" && provider != "gemini-cli" {
+		return HNStoryboardDraft{}, ErrHNStoryboardInput
 	}
 
 	prompt := buildHNGeminiStoryboardPrompt(scriptText, targetShots, aspectRatio, styleHint)
-	rawOut, err := hnRunGeminiCLICommand(ctx, cliBin, profileHome, model, prompt)
-	if err != nil {
-		return HNStoryboardDraft{}, err
-	}
-	responseText, err := extractHNGeminiCLIResponseText(rawOut)
-	if err != nil {
-		return HNStoryboardDraft{}, err
-	}
-	draft, err := ParseAndValidateHNStoryboardJSON(responseText, projectID, aspectRatio, styleHint, "gemini-cli", model, profile)
-	if err != nil {
-		return HNStoryboardDraft{}, ErrHNStoryboardExecution
+	var draft HNStoryboardDraft
+
+	if provider == "ai-studio" {
+		model, err := normalizeHNAIStudioModel(input.Model)
+		if err != nil {
+			return HNStoryboardDraft{}, err
+		}
+		responseText, err := runHNAIStudioStoryboardRequest(ctx, model, prompt)
+		if err != nil {
+			return HNStoryboardDraft{}, err
+		}
+		draft, err = ParseAndValidateHNStoryboardJSON(responseText, projectID, aspectRatio, styleHint, "ai-studio", model, "")
+		if err != nil {
+			return HNStoryboardDraft{}, ErrHNStoryboardExecution
+		}
+	} else {
+		model, err := normalizeHNGeminiModel(input.Model)
+		if err != nil {
+			return HNStoryboardDraft{}, err
+		}
+		profile, err := normalizeHNGeminiProfile(input.Profile)
+		if err != nil {
+			return HNStoryboardDraft{}, err
+		}
+		cliBin, ok := hnResolveGeminiCLIExecutable()
+		if !ok {
+			return HNStoryboardDraft{}, ErrHNStoryboardUnavailable
+		}
+		profileHome := resolveHNGeminiProfileHome(root, profile)
+		if !hasHNGeminiOAuthCreds(profileHome) {
+			return HNStoryboardDraft{}, ErrHNStoryboardAuthRequired
+		}
+		rawOut, err := hnRunGeminiCLICommand(ctx, cliBin, profileHome, model, prompt)
+		if err != nil {
+			return HNStoryboardDraft{}, err
+		}
+		responseText, err := extractHNGeminiCLIResponseText(rawOut)
+		if err != nil {
+			return HNStoryboardDraft{}, err
+		}
+		draft, err = ParseAndValidateHNStoryboardJSON(responseText, projectID, aspectRatio, styleHint, "gemini-cli", model, profile)
+		if err != nil {
+			return HNStoryboardDraft{}, ErrHNStoryboardExecution
+		}
 	}
 
 	// Persist draft if the project workspace already exists (read-only check; never creates a new workspace implicitly).
@@ -604,13 +632,19 @@ func ApplyHNStoryboardToProject(root, projectID string, input HNStoryboardApplyI
 		return HNStoryboardApplyResult{}, ErrHNStoryboardInput
 	}
 	source := strings.TrimSpace(input.Source)
-	if source != "gemini-cli" && source != "manual-import" {
+	if source != "ai-studio" && source != "gemini-cli" && source != "manual-import" {
 		source = "manual-import"
 	}
 	model := strings.TrimSpace(input.Model)
 	if model != "" {
-		if model, err = normalizeHNGeminiModel(model); err != nil {
-			return HNStoryboardApplyResult{}, err
+		if source == "ai-studio" {
+			if model, err = normalizeHNAIStudioModel(model); err != nil {
+				return HNStoryboardApplyResult{}, err
+			}
+		} else {
+			if model, err = normalizeHNGeminiModel(model); err != nil {
+				return HNStoryboardApplyResult{}, err
+			}
 		}
 	}
 	profile := strings.TrimSpace(input.Profile)

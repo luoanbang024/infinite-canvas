@@ -71,6 +71,11 @@ test("storyboard client executes status, breakdown, import, and apply with stric
                     code: 0,
                     data: {
                         projectId: "proj-sb-1",
+                        aiStudio: {
+                            configured: true,
+                            defaultModel: "gemini-2.5-flash",
+                            models: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite"],
+                        },
                         cli: {
                             available: true,
                             models: ["gemini-2.5-pro", "auto"],
@@ -101,16 +106,17 @@ test("storyboard client executes status, breakdown, import, and apply with stric
     };
 
     const st = await fetchHNStoryboardStatus({ projectId: "proj-sb-1" }, { request });
+    assert.equal(st.aiStudio.configured, true);
     assert.equal(st.cli.available, true);
     assert.equal(st.draft?.shots.length, 1);
 
     const bd = await breakdownHNStoryboard(
         {
             projectId: "proj-sb-1",
+            provider: "ai-studio",
             scriptText: "清晨海浪拍打着古老的礁石，远方的灯塔缓缓亮起。",
             targetShotCount: 3,
-            model: "gemini-2.5-pro",
-            profile: "pro-1",
+            model: "gemini-2.5-flash",
         },
         { request }
     );

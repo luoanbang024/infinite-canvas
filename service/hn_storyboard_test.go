@@ -2,7 +2,10 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +13,7 @@ import (
 )
 
 func TestBuildSanitizedGeminiCLIEnvStripsBillingVars(t *testing.T) {
+	t.Setenv("HN_GEMINI_API_KEY", "secret-hn-gemini-key")
 	t.Setenv("GEMINI_API_KEY", "secret-api-key")
 	t.Setenv("GOOGLE_API_KEY", "secret-google-key")
 	t.Setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
@@ -19,6 +23,7 @@ func TestBuildSanitizedGeminiCLIEnvStripsBillingVars(t *testing.T) {
 	env := buildSanitizedGeminiCLIEnv("/tmp/profile-pro-1")
 	joined := "\n" + strings.Join(env, "\n") + "\n"
 	for _, forbidden := range []string{
+		"\nHN_GEMINI_API_KEY=",
 		"\nGEMINI_API_KEY=",
 		"\nGOOGLE_API_KEY=",
 		"\nGOOGLE_GENAI_USE_VERTEXAI=",
@@ -58,6 +63,7 @@ func TestStoryboardBreakdownImportAndBatchApply(t *testing.T) {
 
 	// 2. Breakdown fails cleanly with ErrHNStoryboardAuthRequired when pro-1 has no oauth_creds.json.
 	_, err = BreakdownHNStoryboardWithGeminiCLI(context.Background(), root, projectID, HNStoryboardBreakdownInput{
+		Provider:        "gemini-cli",
 		ScriptText:      "清晨海浪拍打着古老的礁石，远方的灯塔缓缓亮起，一只海鸥掠过金色海面。",
 		TargetShotCount: 3,
 		AspectRatio:     "16:9",
@@ -88,6 +94,7 @@ func TestStoryboardBreakdownImportAndBatchApply(t *testing.T) {
 	t.Cleanup(func() { hnRunGeminiCLICommand = prevRun })
 
 	draft, err := BreakdownHNStoryboardWithGeminiCLI(context.Background(), root, projectID, HNStoryboardBreakdownInput{
+		Provider:        "gemini-cli",
 		ScriptText:      "清晨海浪拍打着古老的礁石，远方的灯塔缓缓亮起，一只海鸥掠过金色海面。",
 		TargetShotCount: 2,
 		AspectRatio:     "16:9",
@@ -180,5 +187,154 @@ func TestStoryboardBreakdownImportAndBatchApply(t *testing.T) {
 	stAfter, err := GetHNStoryboardStatus(root, projectID)
 	if err != nil || stAfter.Draft == nil || len(stAfter.Draft.Shots) != 2 {
 		t.Fatalf("expected saved draft in status, got %+v err=%v", stAfter, err)
+	}
+}
+
+func TestStoryboardAIStudioBreakdownAndHeaderOnlyAuth(t *testing.T) {
+	root := t.TempDir()
+	projectID := "proj-aistudio-sb"
+
+	// 1. Missing API key returns ErrHNStoryboardAuthRequired and status reports configured=false.
+	t.Setenv("HN_GEMINI_API_KEY", "")
+	t.Setenv("GEMINI_API_KEY", "")
+	if st := InspectHNAIStudioStatus(); st.Configured {
+		t.Fatalf("expected aiStudio.Configured=false without key")
+	}
+	if _, err := BreakdownHNStoryboardWithGeminiCLI(context.Background(), root, projectID, HNStoryboardBreakdownInput{
+		Provider:        "ai-studio",
+		ScriptText:      "海边灯塔在黎明前亮起，海浪拍打礁石溅起金色水花。",
+		TargetShotCount: 2,
+		AspectRatio:     "16:9",
+		Model:           "gemini-2.5-flash",
+	}); !errors.Is(err, ErrHNStoryboardAuthRequired) {
+		t.Fatalf("expected ErrHNStoryboardAuthRequired when key missing, got %v", err)
+	}
+
+	// 2. Stub Google AI Studio REST endpoint and verify header-only x-goog-api-key + responseSchema.
+	var gotKeyHeader, gotQuery, gotPath string
+	var gotReq map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotKeyHeader = r.Header.Get("x-goog-api-key")
+		gotQuery = r.URL.RawQuery
+		gotPath = r.URL.Path
+		_ = json.NewDecoder(r.Body).Decode(&gotReq)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{\"title\":\"灯塔破晓\",\"shots\":[{\"shotIndex\":1,\"title\":\"远景灯塔\",\"visualPrompt\":\"黎明前的黑色礁石与旋转灯塔光束\",\"cameraMotion\":\"缓慢推进\",\"durationSeconds\":5,\"subtitleText\":\"黎明将至\"},{\"shotIndex\":2,\"title\":\"金色浪花\",\"visualPrompt\":\"第一缕阳光照亮翻涌的海浪\",\"cameraMotion\":\"低角度跟拍\",\"durationSeconds\":5,\"subtitleText\":\"曙光初现\"}]}"}]}}]}`))
+	}))
+	defer srv.Close()
+
+	prevBase := hnAIStudioBaseURL
+	prevClient := hnAIStudioHTTPClient
+	hnAIStudioBaseURL = func() string { return srv.URL }
+	hnAIStudioHTTPClient = func() *http.Client { return srv.Client() }
+	t.Cleanup(func() {
+		hnAIStudioBaseURL = prevBase
+		hnAIStudioHTTPClient = prevClient
+	})
+
+	t.Setenv("HN_GEMINI_API_KEY", "test-aistudio-key-xyz")
+	if st := InspectHNAIStudioStatus(); !st.Configured || st.DefaultModel != "gemini-2.5-flash" {
+		t.Fatalf("unexpected configured AI Studio status: %+v", st)
+	}
+
+	draft, err := BreakdownHNStoryboardWithGeminiCLI(context.Background(), root, projectID, HNStoryboardBreakdownInput{
+		ScriptText:      "海边灯塔在黎明前亮起，海浪拍打礁石溅起金色水花。",
+		TargetShotCount: 2,
+		AspectRatio:     "16:9",
+		Model:           "gemini-2.5-pro",
+	})
+	if err != nil {
+		t.Fatalf("AI Studio breakdown failed: %v", err)
+	}
+	if gotKeyHeader != "test-aistudio-key-xyz" || gotQuery != "" || gotPath != "/v1beta/models/gemini-2.5-pro:generateContent" {
+		t.Fatalf("unexpected request auth/path: key=%q query=%q path=%q", gotKeyHeader, gotQuery, gotPath)
+	}
+	if draft.Title != "灯塔破晓" || len(draft.Shots) != 2 || draft.Source != "ai-studio" || draft.Model != "gemini-2.5-pro" {
+		t.Fatalf("unexpected AI Studio draft: %+v", draft)
+	}
+	genCfg, _ := gotReq["generationConfig"].(map[string]any)
+	if genCfg["responseMimeType"] != "application/json" || genCfg["responseSchema"] == nil {
+		t.Fatalf("expected structured responseSchema in AI Studio payload, got %+v", genCfg)
+	}
+
+	// 3. Apply draft sourced from ai-studio succeeds cleanly.
+	applied, err := ApplyHNStoryboardToProject(root, projectID, HNStoryboardApplyInput{
+		Title:       draft.Title,
+		AspectRatio: draft.AspectRatio,
+		Source:      "ai-studio",
+		Model:       "gemini-2.5-pro",
+		Shots:       draft.Shots,
+	})
+	if err != nil || applied.AppliedCount != 2 || applied.PreparedCount != 2 {
+		t.Fatalf("ApplyHNStoryboardToProject ai-studio failed: %+v err=%v", applied, err)
+	}
+}
+
+func TestStoryboardAIStudioSecurityAndErrorHandling(t *testing.T) {
+	t.Setenv("HN_GEMINI_API_KEY", "test-aistudio-key-sec")
+	t.Setenv("HTTP_PROXY", "")
+	t.Setenv("HTTPS_PROXY", "")
+	t.Setenv("NO_PROXY", "127.0.0.1,localhost")
+
+	// 1. Real AI Studio client must NOT follow 302 redirects (prevents x-goog-api-key leakage).
+	redirectHits := 0
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirectHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer targetSrv.Close()
+
+	redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetSrv.URL+"/steal", http.StatusFound)
+	}))
+	defer redirectSrv.Close()
+
+	prevBase := hnAIStudioBaseURL
+	prevClient := hnAIStudioHTTPClient
+	t.Cleanup(func() {
+		hnAIStudioBaseURL = prevBase
+		hnAIStudioHTTPClient = prevClient
+	})
+
+	realClient := newHNAIStudioHTTPClient()
+	hnAIStudioHTTPClient = func() *http.Client { return realClient }
+	hnAIStudioBaseURL = func() string { return redirectSrv.URL }
+
+	if _, err := runHNAIStudioStoryboardRequest(context.Background(), "gemini-2.5-flash", "test prompt"); !errors.Is(err, ErrHNStoryboardExecution) {
+		t.Fatalf("expected ErrHNStoryboardExecution on 302 redirect, got %v", err)
+	}
+	if redirectHits != 0 {
+		t.Fatalf("redirect target received %d hits; x-goog-api-key must never follow redirects", redirectHits)
+	}
+
+	// 2. Status code mapping, malformed JSON, and >4 MiB response cap.
+	cases := []struct {
+		name    string
+		status  int
+		body    string
+		wantErr error
+	}{
+		{name: "401 unauthorized", status: http.StatusUnauthorized, body: `{"error":"bad key"}`, wantErr: ErrHNStoryboardAuthRequired},
+		{name: "403 forbidden", status: http.StatusForbidden, body: `{"error":"forbidden"}`, wantErr: ErrHNStoryboardAuthRequired},
+		{name: "429 rate limited", status: http.StatusTooManyRequests, body: `{"error":"quota"}`, wantErr: ErrHNStoryboardRateLimited},
+		{name: "500 server error", status: http.StatusInternalServerError, body: `{"error":"boom"}`, wantErr: ErrHNStoryboardExecution},
+		{name: "malformed json", status: http.StatusOK, body: `{not-valid-json`, wantErr: ErrHNStoryboardExecution},
+		{name: "oversized response", status: http.StatusOK, body: strings.Repeat("a", hnAIStudioMaxRespBytes+128), wantErr: ErrHNStoryboardExecution},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			hnAIStudioBaseURL = func() string { return srv.URL }
+			if _, err := runHNAIStudioStoryboardRequest(context.Background(), "gemini-2.5-flash", "test prompt"); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("case %s: expected %v, got %v", tc.name, tc.wantErr, err)
+			}
+		})
 	}
 }

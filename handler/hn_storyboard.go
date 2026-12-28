@@ -59,13 +59,15 @@ func HNStoryboardBreakdown(w http.ResponseWriter, r *http.Request, projectID str
 	case err == nil:
 		OK(w, draft)
 	case errors.Is(err, service.ErrHNStoryboardInput):
-		FailWithStatus(w, http.StatusBadRequest, "剧本内容过短/过长，或镜头数、画幅、模型、账号档位无效")
+		FailWithStatus(w, http.StatusBadRequest, "剧本内容过短/过长，或镜头数、画幅、渠道、模型无效")
 	case errors.Is(err, service.ErrHNStoryboardUnavailable):
-		FailWithStatus(w, http.StatusServiceUnavailable, "未检测到本机 Gemini CLI，请先安装或使用网页 JSON 导入")
+		FailWithStatus(w, http.StatusServiceUnavailable, "当前拆镜渠道不可用，请切换 AI Studio API 或使用 Gemini 网页 JSON 导入")
 	case errors.Is(err, service.ErrHNStoryboardAuthRequired):
-		FailWithStatus(w, http.StatusUnauthorized, "所选 Gemini CLI 账号尚未完成 Google 登录，请先在终端运行登录脚本")
+		FailWithStatus(w, http.StatusUnauthorized, "AI Studio API Key 未配置或鉴权失败（请在启动后端时设置环境变量 HN_GEMINI_API_KEY，或使用网页 JSON 导入）")
+	case errors.Is(err, service.ErrHNStoryboardRateLimited):
+		FailWithStatus(w, http.StatusTooManyRequests, "AI Studio API 请求触发速率/配额上限，请稍后再试或切换 gemini-2.5-flash-lite / 网页 JSON 导入")
 	case errors.Is(err, service.ErrHNStoryboardExecution):
-		FailWithStatus(w, http.StatusBadGateway, "Gemini CLI 拆镜执行失败或返回格式无法解析，请重试或切换模型")
+		FailWithStatus(w, http.StatusBadGateway, "自动拆镜执行失败或返回格式无法解析，请检查网络代理后重试")
 	default:
 		FailWithStatus(w, http.StatusInternalServerError, "HN 剧本自动拆镜失败")
 	}

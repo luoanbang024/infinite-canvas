@@ -1,8 +1,16 @@
 import { isHNProjectId, localBackendURL } from "./local-reference";
 import { isHNHandoffAspectRatio, type HNHandoffAspectRatio } from "./local-handoff";
 
+export type HNStoryboardProvider = "ai-studio" | "gemini-cli";
+export type HNAIStudioModel = "gemini-2.5-flash" | "gemini-2.5-pro" | "gemini-2.5-flash-lite";
 export type HNGeminiCLIModel = "gemini-2.5-pro" | "auto" | "gemini-3.5-flash" | "gemini-3.1-flash-lite";
 export type HNGeminiCLIProfileId = "default" | "pro-1" | "pro-2";
+
+export type HNAIStudioStatus = {
+    configured: boolean;
+    defaultModel: string;
+    models: string[];
+};
 
 export type HNGeminiCLIProfileStatus = {
     id: HNGeminiCLIProfileId;
@@ -43,6 +51,7 @@ export type HNStoryboardDraft = {
 
 export type HNStoryboardStatusResponse = {
     projectId: string;
+    aiStudio: HNAIStudioStatus;
     cli: HNGeminiCLIStatus;
     draft?: HNStoryboardDraft;
 };
@@ -74,7 +83,6 @@ export const GEMINI_WEB_STORYBOARD_PROMPT_TEMPLATE = `请作为专业影视分�
 
 type Dependencies = { request?: typeof fetch };
 
-const ALLOWED_MODELS = new Set<string>(["gemini-2.5-pro", "auto", "gemini-3.5-flash", "gemini-3.1-flash-lite"]);
 const ALLOWED_PROFILES = new Set<string>(["default", "pro-1", "pro-2"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -86,10 +94,6 @@ function readOptionalString(obj: Record<string, unknown>, key: string): { ok: tr
     if (v === undefined) return { ok: true };
     if (typeof v === "string") return { ok: true, value: v };
     return { ok: false };
-}
-
-export function isHNGeminiCLIModel(value: unknown): value is HNGeminiCLIModel {
-    return typeof value === "string" && ALLOWED_MODELS.has(value);
 }
 
 export function isHNGeminiCLIProfileId(value: unknown): value is HNGeminiCLIProfileId {
@@ -197,6 +201,23 @@ export function validateStoryboardDraft(raw: unknown): HNStoryboardDraft | null 
     };
 }
 
+function validateAIStudioStatus(raw: unknown): HNAIStudioStatus | null {
+    if (
+        !isRecord(raw) ||
+        typeof raw.configured !== "boolean" ||
+        typeof raw.defaultModel !== "string" ||
+        !Array.isArray(raw.models) ||
+        raw.models.some((m) => typeof m !== "string")
+    ) {
+        return null;
+    }
+    return {
+        configured: raw.configured,
+        defaultModel: raw.defaultModel,
+        models: raw.models as string[],
+    };
+}
+
 function validateCLIStatus(raw: unknown): HNGeminiCLIStatus | null {
     if (!isRecord(raw) || typeof raw.available !== "boolean" || !Array.isArray(raw.models) || !Array.isArray(raw.profiles)) {
         return null;
@@ -267,8 +288,9 @@ export async function fetchHNStoryboardStatus(
         throw new Error(msg);
     }
     const d = parsed.data;
+    const aiStudio = validateAIStudioStatus(d.aiStudio);
     const cli = validateCLIStatus(d.cli);
-    if (d.projectId !== input.projectId || !cli) {
+    if (d.projectId !== input.projectId || !aiStudio || !cli) {
         throw new Error("剧本拆镜状态结构无效");
     }
     let draft: HNStoryboardDraft | undefined;
@@ -279,17 +301,18 @@ export async function fetchHNStoryboardStatus(
         }
         draft = valid;
     }
-    return { projectId: d.projectId, cli, ...(draft ? { draft } : {}) };
+    return { projectId: d.projectId, aiStudio, cli, ...(draft ? { draft } : {}) };
 }
 
 export async function breakdownHNStoryboard(
     input: {
         projectId: string;
+        provider?: HNStoryboardProvider;
         scriptText: string;
         targetShotCount?: number;
         aspectRatio?: HNHandoffAspectRatio;
         styleHint?: string;
-        model?: HNGeminiCLIModel;
+        model?: HNAIStudioModel | HNGeminiCLIModel;
         profile?: HNGeminiCLIProfileId;
     },
     { request = fetch }: Dependencies = {}
@@ -301,6 +324,7 @@ export async function breakdownHNStoryboard(
     if (Array.from(scriptText).length < 10) {
         throw new Error("请至少输入 10 个字的剧本或故事梗概");
     }
+    const provider: HNStoryboardProvider = input.provider ?? "ai-studio";
     const base = await resolveLocalBackendBase(request);
     const response = await request(
         `${base}/api/hn/projects/${encodeURIComponent(input.projectId)}/storyboard/breakdown`,
@@ -313,23 +337,24 @@ export async function breakdownHNStoryboard(
                 "X-HN-Local-Request": "1",
             },
             body: JSON.stringify({
+                provider,
                 scriptText,
                 targetShotCount: input.targetShotCount ?? 5,
                 aspectRatio: input.aspectRatio ?? "16:9",
                 styleHint: input.styleHint?.trim() ?? "",
-                model: input.model ?? "gemini-2.5-pro",
-                profile: input.profile ?? "pro-1",
+                model: input.model ?? (provider === "ai-studio" ? "gemini-2.5-flash" : "gemini-2.5-pro"),
+                ...(provider === "gemini-cli" ? { profile: input.profile ?? "pro-1" } : {}),
             }),
         }
     );
-    const parsed = await parseJSONObject(response, `Gemini CLI 拆镜响应无效 (${response.status})`);
+    const parsed = await parseJSONObject(response, `自动拆镜响应无效 (${response.status})`);
     if (!response.ok || parsed.code !== 0 || !isRecord(parsed.data)) {
-        const msg = typeof parsed.msg === "string" && parsed.msg.trim() ? parsed.msg : `Gemini CLI 拆镜失败 (${response.status})`;
+        const msg = typeof parsed.msg === "string" && parsed.msg.trim() ? parsed.msg : `自动拆镜失败 (${response.status})`;
         throw new Error(msg);
     }
     const draft = validateStoryboardDraft(parsed.data);
     if (!draft || draft.projectId !== input.projectId) {
-        throw new Error("Gemini CLI 返回的分镜结构无效");
+        throw new Error("返回的分镜结构无效");
     }
     return draft;
 }

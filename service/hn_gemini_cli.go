@@ -195,7 +195,8 @@ func InspectHNGeminiCLIStatus(projectsRoot string) HNGeminiCLIStatus {
 // the user's Login-with-Google Pro subscription quota under the isolated profile home.
 func buildSanitizedGeminiCLIEnv(profileHome string) []string {
 	stripped := map[string]bool{
-		"GEMINI_API_KEY":                     true,
+		"HN_GEMINI_API_KEY":                   true,
+		"GEMINI_API_KEY":                      true,
 		"GOOGLE_API_KEY":                     true,
 		"GOOGLE_GENAI_USE_VERTEXAI":          true,
 		"GOOGLE_CLOUD_PROJECT":               true,
@@ -240,6 +241,7 @@ func runHNGeminiCLISubprocess(ctx context.Context, cliBin, profileHome, model, s
 	defer os.RemoveAll(workDir)
 
 	args := []string{
+		"--skip-trust",
 		"--approval-mode", "plan",
 		"-o", "json",
 	}

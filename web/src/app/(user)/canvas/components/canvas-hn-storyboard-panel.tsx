@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Button, Input, InputNumber, Select, Tag } from "antd";
+import { useEffect, useRef, useState } from "react";
+import { Alert, Button, Input, InputNumber, Segmented, Select, Tag } from "antd";
 import { ArrowDown, ArrowUp, CheckCircle2, Clapperboard, Copy, FileJson, Plus, Sparkles, Trash2 } from "lucide-react";
 import type { HNHandoffAspectRatio } from "@/services/hn/local-handoff";
 import {
@@ -10,18 +10,16 @@ import {
     fetchHNStoryboardStatus,
     GEMINI_WEB_STORYBOARD_PROMPT_TEMPLATE,
     importHNStoryboard,
-    type HNGeminiCLIModel,
-    type HNGeminiCLIProfileId,
-    type HNGeminiCLIStatus,
+    type HNAIStudioModel,
+    type HNAIStudioStatus,
     type HNStoryboardDraft,
     type HNStoryboardShot,
 } from "@/services/hn/local-storyboard";
 
-const MODEL_OPTIONS: Array<{ label: string; value: HNGeminiCLIModel }> = [
-    { label: "gemini-2.5-pro（推荐 · Pro 精拆）", value: "gemini-2.5-pro" },
-    { label: "auto（CLI 自动路由）", value: "auto" },
-    { label: "gemini-3.5-flash（快速拆镜）", value: "gemini-3.5-flash" },
-    { label: "gemini-3.1-flash-lite（极速轻量）", value: "gemini-3.1-flash-lite" },
+const AISTUDIO_MODEL_OPTIONS: Array<{ label: string; value: HNAIStudioModel }> = [
+    { label: "gemini-2.5-flash（推荐 · 速度快 / 支持免费档）", value: "gemini-2.5-flash" },
+    { label: "gemini-2.5-pro（高阶精拆 · 强镜头感）", value: "gemini-2.5-pro" },
+    { label: "gemini-2.5-flash-lite（极速轻量）", value: "gemini-2.5-flash-lite" },
 ];
 
 const ASPECT_OPTIONS: Array<{ label: string; value: HNHandoffAspectRatio }> = [
@@ -29,6 +27,10 @@ const ASPECT_OPTIONS: Array<{ label: string; value: HNHandoffAspectRatio }> = [
     { label: "9:16 竖屏", value: "9:16" },
     { label: "1:1 方屏", value: "1:1" },
 ];
+
+type InputMode = "aistudio" | "web-import";
+
+const LAUNCH_KEY_HINT = `$env:HN_GEMINI_API_KEY="你的AI_Studio_Key"; powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\\dev\\start_local.ps1`;
 
 export function HNStoryboardBreakdownPanel({
     hnProjectId,
@@ -43,23 +45,22 @@ export function HNStoryboardBreakdownPanel({
     onDraftChanged?: (draft: HNStoryboardDraft | null) => void;
     request?: typeof fetch;
 }) {
-    const [cliStatus, setCliStatus] = useState<HNGeminiCLIStatus | null>(null);
+    const [aiStudioStatus, setAiStudioStatus] = useState<HNAIStudioStatus | null>(null);
     const [loadingStatus, setLoadingStatus] = useState(false);
     const [statusError, setStatusError] = useState<string | null>(null);
 
+    const [mode, setMode] = useState<InputMode>("aistudio");
     const [scriptText, setScriptText] = useState("");
     const [targetShotCount, setTargetShotCount] = useState(5);
     const [aspectRatio, setAspectRatio] = useState<HNHandoffAspectRatio>("16:9");
     const [styleHint, setStyleHint] = useState("电影感自然光影，写实质感");
-    const [model, setModel] = useState<HNGeminiCLIModel>("gemini-2.5-pro");
-    const [profile, setProfile] = useState<HNGeminiCLIProfileId>("pro-1");
+    const [model, setModel] = useState<HNAIStudioModel>("gemini-2.5-flash");
 
-    const [showImportBox, setShowImportBox] = useState(false);
     const [rawImportJson, setRawImportJson] = useState("");
     const [copiedHint, setCopiedHint] = useState<string | null>(null);
 
     const [draftTitle, setDraftTitle] = useState("AI 分镜脚本");
-    const [draftSource, setDraftSource] = useState<string>("gemini-cli");
+    const [draftSource, setDraftSource] = useState<string>("ai-studio");
     const [shots, setShots] = useState<HNStoryboardShot[]>([]);
 
     const [runningBreakdown, setRunningBreakdown] = useState(false);
@@ -97,17 +98,19 @@ export function HNStoryboardBreakdownPanel({
             clearTimeout(copyTimerRef.current);
             copyTimerRef.current = null;
         }
-        setCliStatus(null);
+        setAiStudioStatus(null);
         setStatusError(null);
         setActionError(null);
         setApplyNotice(null);
         setCopiedHint(null);
+        setMode("aistudio");
         setScriptText("");
         setRawImportJson("");
-        setShowImportBox(false);
+        setTargetShotCount(5);
+        setModel("gemini-2.5-flash");
         setAspectRatio("16:9");
         setStyleHint("电影感自然光影，写实质感");
-        setDraftSource("gemini-cli");
+        setDraftSource("ai-studio");
         setRunningBreakdown(false);
         setRunningImport(false);
         setRunningApply(false);
@@ -125,10 +128,9 @@ export function HNStoryboardBreakdownPanel({
             try {
                 const res = await fetchHNStoryboardStatus({ projectId: hnProjectId }, { request });
                 if (!mountedRef.current || projectSeqRef.current !== seq) return;
-                setCliStatus(res.cli);
-                const authed = res.cli.profiles.find((p) => p.authenticated);
-                if (authed) {
-                    setProfile(authed.id);
+                setAiStudioStatus(res.aiStudio);
+                if (!res.aiStudio.configured) {
+                    setMode("web-import");
                 }
                 if (res.draft) {
                     setDraftTitle(res.draft.title);
@@ -140,7 +142,7 @@ export function HNStoryboardBreakdownPanel({
                 }
             } catch (err) {
                 if (!mountedRef.current || projectSeqRef.current !== seq) return;
-                setStatusError(err instanceof Error ? err.message : "无法读取 Gemini CLI 状态");
+                setStatusError(err instanceof Error ? err.message : "无法读取剧本拆镜服务状态");
             } finally {
                 if (mountedRef.current && projectSeqRef.current === seq) {
                     setLoadingStatus(false);
@@ -148,13 +150,6 @@ export function HNStoryboardBreakdownPanel({
             }
         })();
     }, [hnProjectId, panelActive, request]);
-
-    const activeProfile = useMemo(
-        () => cliStatus?.profiles.find((p) => p.id === profile) ?? null,
-        [cliStatus, profile]
-    );
-
-    const loginCommand = `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\\dev\\login_gemini_cli.ps1 -Profile ${profile}`;
 
     const copyText = async (text: string, label: string) => {
         const seq = projectSeqRef.current;
@@ -191,12 +186,12 @@ export function HNStoryboardBreakdownPanel({
             const draft = await breakdownHNStoryboard(
                 {
                     projectId: hnProjectId,
+                    provider: "ai-studio",
                     scriptText,
                     targetShotCount,
                     aspectRatio,
                     styleHint,
                     model,
-                    profile,
                 },
                 { request }
             );
@@ -207,7 +202,7 @@ export function HNStoryboardBreakdownPanel({
             onDraftChangedRef.current?.(draft);
         } catch (err) {
             if (!mountedRef.current || projectSeqRef.current !== seq) return;
-            setActionError(err instanceof Error ? err.message : "Gemini CLI 拆镜失败");
+            setActionError(err instanceof Error ? err.message : "AI Studio 自动拆镜失败");
         } finally {
             if (projectSeqRef.current === seq) {
                 opInFlightRef.current = false;
@@ -237,7 +232,6 @@ export function HNStoryboardBreakdownPanel({
             setDraftTitle(draft.title);
             setDraftSource(draft.source);
             setShots(draft.shots);
-            setShowImportBox(false);
             setRawImportJson("");
             onDraftChangedRef.current?.(draft);
         } catch (err) {
@@ -266,8 +260,7 @@ export function HNStoryboardBreakdownPanel({
                     aspectRatio,
                     styleHint,
                     source: draftSource,
-                    model: draftSource === "gemini-cli" ? model : "",
-                    profile: draftSource === "gemini-cli" ? profile : "",
+                    model: draftSource === "ai-studio" ? model : "",
                     shots,
                 },
                 { request }
@@ -275,7 +268,7 @@ export function HNStoryboardBreakdownPanel({
             if (!mountedRef.current || projectSeqRef.current !== seq) return;
             setShots(res.draft.shots);
             setApplyNotice(
-                `已批量建立 ${res.appliedCount} 个镜头并完成 ${res.preparedCount} 条本地冻结准备（零云端扣费）；可前往「镜头与成片挑选」按需生成视频，字幕已同步可供精剪一键填入。`
+                `已批量建立 ${res.appliedCount} 个镜头并完成 ${res.preparedCount} 条本地冻结准备（零云端生片扣费）；可前往「镜头与成片挑选」按需生成视频，字幕已同步可供精剪一键填入。`
             );
             onDraftChangedRef.current?.(res.draft);
             onAppliedRef.current?.();
@@ -323,19 +316,6 @@ export function HNStoryboardBreakdownPanel({
         ]);
     };
 
-    const profileOptions = useMemo(
-        () =>
-            (cliStatus?.profiles ?? [
-                { id: "default" as const, label: "默认账号", authenticated: false },
-                { id: "pro-1" as const, label: "Pro 账号 1", authenticated: false },
-                { id: "pro-2" as const, label: "Pro 账号 2", authenticated: false },
-            ]).map((p) => ({
-                label: `${p.label}${p.authenticated ? "（已登录）" : "（未登录）"}`,
-                value: p.id,
-            })),
-        [cliStatus]
-    );
-
     const busy = runningBreakdown || runningImport || runningApply;
 
     return (
@@ -343,174 +323,190 @@ export function HNStoryboardBreakdownPanel({
             <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="font-medium inline-flex items-center gap-1.5">
                     <Clapperboard className="size-4" />
-                    剧本自动拆镜（Gemini CLI Pro 额度 / 网页导入）
+                    剧本自动拆镜（AI Studio API / Gemini 网页导入）
                 </div>
                 <div className="flex items-center gap-1.5 text-xs">
-                    {cliStatus?.available ? (
-                        activeProfile?.authenticated ? (
-                            <Tag color="green" className="m-0">Gemini CLI 已登录就绪</Tag>
-                        ) : (
-                            <Tag color="gold" className="m-0">Gemini CLI 已安装 · 当前档位未登录</Tag>
-                        )
-                    ) : cliStatus?.available === false ? (
-                        <Tag color="orange" className="m-0">未检测到 Gemini CLI（可用网页 JSON 导入）</Tag>
+                    {aiStudioStatus?.configured ? (
+                        <Tag color="green" className="m-0">AI Studio API 已就绪</Tag>
+                    ) : aiStudioStatus?.configured === false ? (
+                        <Tag color="gold" className="m-0">AI Studio 未配 Key（可用 0 费用网页导入）</Tag>
                     ) : loadingStatus ? (
-                        <Tag className="m-0">正在检测 Gemini CLI…</Tag>
+                        <Tag className="m-0">正在检测拆镜通道…</Tag>
                     ) : null}
                 </div>
             </div>
 
-            {cliStatus?.available && activeProfile && !activeProfile.authenticated ? (
-                <Alert
-                    type="info"
-                    showIcon
-                    title={`账号档位「${activeProfile.label}」尚未完成 Google Pro 登录`}
-                    description={
-                        <div className="space-y-1.5 text-xs">
-                            <p>在终端运行一次下方命令，选择「Login with Google」绑定您的 Google AI Pro 账号（不消耗 API Key / GCP 账单）：</p>
-                            <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-stone-100 px-2 py-1 dark:bg-stone-900">
-                                <code className="break-all">{loginCommand}</code>
-                                <Button
-                                    size="small"
-                                    icon={<Copy className="size-3" />}
-                                    onClick={() => void copyText(loginCommand, "login")}
-                                >
-                                    {copiedHint === "login" ? "已复制" : "复制命令"}
-                                </Button>
-                            </div>
-                        </div>
-                    }
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <Segmented<InputMode>
+                    size="small"
+                    value={mode}
+                    onChange={setMode}
+                    options={[
+                        { label: "AI Studio API 自动拆镜", value: "aistudio" },
+                        { label: "Gemini 网页版分镜导入（0 费用）", value: "web-import" },
+                    ]}
+                    disabled={busy}
                 />
-            ) : null}
+                <Button
+                    size="small"
+                    icon={<Copy className="size-3.5" />}
+                    onClick={() => void copyText(GEMINI_WEB_STORYBOARD_PROMPT_TEMPLATE, "template")}
+                >
+                    {copiedHint === "template" ? "已复制网页提示词" : "复制网页拆镜模板"}
+                </Button>
+            </div>
 
-            <div className="rounded border p-3 space-y-2.5">
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <div className="space-y-1">
-                        <label className="block text-xs opacity-75">Gemini CLI 账号档位（多 Pro 账号隔离）</label>
-                        <Select<HNGeminiCLIProfileId>
-                            size="small"
-                            className="w-full"
-                            value={profile}
-                            onChange={setProfile}
-                            options={profileOptions}
-                            disabled={busy}
+            {mode === "aistudio" ? (
+                <div className="rounded border p-3 space-y-2.5" data-hn-storyboard-mode="aistudio">
+                    {aiStudioStatus && !aiStudioStatus.configured ? (
+                        <Alert
+                            type="info"
+                            showIcon
+                            title="后端尚未配置 AI Studio API Key（浏览器零接触密钥）"
+                            description={
+                                <div className="space-y-1.5 text-xs">
+                                    <p>在启动本地服务时通过进程环境变量传入您的 AI Studio Key 即可启用直连拆镜（绝不写入仓库或浏览器）：</p>
+                                    <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-stone-100 px-2 py-1 dark:bg-stone-900">
+                                        <code className="break-all">{LAUNCH_KEY_HINT}</code>
+                                        <Button
+                                            size="small"
+                                            icon={<Copy className="size-3" />}
+                                            onClick={() => void copyText(LAUNCH_KEY_HINT, "env")}
+                                        >
+                                            {copiedHint === "env" ? "已复制" : "复制启动命令"}
+                                        </Button>
+                                    </div>
+                                </div>
+                            }
                         />
-                    </div>
-                    <div className="space-y-1">
-                        <label className="block text-xs opacity-75">拆镜模型</label>
-                        <Select<HNGeminiCLIModel>
-                            size="small"
-                            className="w-full"
-                            value={model}
-                            onChange={setModel}
-                            options={MODEL_OPTIONS}
-                            disabled={busy}
-                        />
-                    </div>
-                </div>
+                    ) : null}
 
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                    <div className="space-y-1">
-                        <label className="block text-xs opacity-75">目标镜头数（2–16）</label>
-                        <InputNumber
-                            size="small"
-                            className="w-full"
-                            min={2}
-                            max={16}
-                            value={targetShotCount}
-                            onChange={(v) => setTargetShotCount(typeof v === "number" ? v : 5)}
-                            disabled={busy}
-                        />
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div className="space-y-1">
+                            <label className="block text-xs opacity-75">AI Studio 模型</label>
+                            <Select<HNAIStudioModel>
+                                size="small"
+                                className="w-full"
+                                value={model}
+                                onChange={setModel}
+                                options={AISTUDIO_MODEL_OPTIONS}
+                                disabled={busy}
+                            />
+                        </div>
+                        <div className="space-y-1">
+                            <label className="block text-xs opacity-75">视觉风格提示</label>
+                            <Input
+                                size="small"
+                                maxLength={300}
+                                value={styleHint}
+                                onChange={(e) => setStyleHint(e.target.value)}
+                                placeholder="例如：柯达 2383 电影感"
+                                disabled={busy}
+                            />
+                        </div>
                     </div>
-                    <div className="space-y-1">
-                        <label className="block text-xs opacity-75">画幅比例</label>
-                        <Select<HNHandoffAspectRatio>
-                            size="small"
-                            className="w-full"
-                            value={aspectRatio}
-                            onChange={setAspectRatio}
-                            options={ASPECT_OPTIONS}
-                            disabled={busy}
-                        />
-                    </div>
-                    <div className="space-y-1">
-                        <label className="block text-xs opacity-75">视觉风格提示</label>
-                        <Input
-                            size="small"
-                            maxLength={300}
-                            value={styleHint}
-                            onChange={(e) => setStyleHint(e.target.value)}
-                            placeholder="例如：柯达 2383 电影感"
-                            disabled={busy}
-                        />
-                    </div>
-                </div>
 
-                <div className="space-y-1">
-                    <label className="block text-xs opacity-75">剧本或故事梗概（将通过安全 stdin 传给只读模式 Gemini CLI）</label>
-                    <Input.TextArea
-                        rows={4}
-                        maxLength={20000}
-                        value={scriptText}
-                        onChange={(e) => setScriptText(e.target.value)}
-                        placeholder="输入您的短片故事梗概、分场剧本或独白文案（至少 10 字）…"
-                        disabled={busy}
-                    />
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                        <Button
-                            size="small"
-                            icon={<FileJson className="size-3.5" />}
-                            onClick={() => setShowImportBox((v) => !v)}
-                            disabled={busy}
-                        >
-                            {showImportBox ? "收起网页 JSON 导入" : "从 Gemini 网页导入 JSON"}
-                        </Button>
-                        <Button
-                            size="small"
-                            icon={<Copy className="size-3.5" />}
-                            onClick={() => void copyText(GEMINI_WEB_STORYBOARD_PROMPT_TEMPLATE, "template")}
-                        >
-                            {copiedHint === "template" ? "已复制网页提示词" : "复制网页拆镜模板"}
-                        </Button>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div className="space-y-1">
+                            <label className="block text-xs opacity-75">目标镜头数（2–16）</label>
+                            <InputNumber
+                                size="small"
+                                className="w-full"
+                                min={2}
+                                max={16}
+                                value={targetShotCount}
+                                onChange={(v) => setTargetShotCount(typeof v === "number" ? v : 5)}
+                                disabled={busy}
+                            />
+                        </div>
+                        <div className="space-y-1">
+                            <label className="block text-xs opacity-75">画幅比例</label>
+                            <Select<HNHandoffAspectRatio>
+                                size="small"
+                                className="w-full"
+                                value={aspectRatio}
+                                onChange={setAspectRatio}
+                                options={ASPECT_OPTIONS}
+                                disabled={busy}
+                            />
+                        </div>
                     </div>
-                    <Button
-                        size="small"
-                        type="primary"
-                        icon={<Sparkles className="size-3.5" />}
-                        loading={runningBreakdown}
-                        disabled={!hnProjectId || busy || scriptText.trim().length < 10}
-                        onClick={() => void handleBreakdown()}
-                    >
-                        调用 Gemini CLI 自动拆镜
-                    </Button>
-                </div>
 
-                {showImportBox ? (
-                    <div className="space-y-2 border-t pt-2">
+                    <div className="space-y-1">
+                        <label className="block text-xs opacity-75">剧本或故事梗概（调用 AI Studio 原生 JSON Schema 拆镜）</label>
                         <Input.TextArea
                             rows={4}
-                            value={rawImportJson}
-                            onChange={(e) => setRawImportJson(e.target.value)}
-                            placeholder='粘贴 Gemini 网页版输出的 JSON（支持直接带 ```json 代码块或纯数组）…'
+                            maxLength={20000}
+                            value={scriptText}
+                            onChange={(e) => setScriptText(e.target.value)}
+                            placeholder="输入您的短片故事梗概、分场剧本或独白文案（至少 10 字）…"
                             disabled={busy}
                         />
-                        <div className="flex justify-end">
-                            <Button
+                    </div>
+
+                    <div className="flex justify-end">
+                        <Button
+                            size="small"
+                            type="primary"
+                            icon={<Sparkles className="size-3.5" />}
+                            loading={runningBreakdown}
+                            disabled={!hnProjectId || busy || scriptText.trim().length < 10}
+                            onClick={() => void handleBreakdown()}
+                        >
+                            AI Studio 自动拆镜
+                        </Button>
+                    </div>
+                </div>
+            ) : (
+                <div className="rounded border p-3 space-y-2.5" data-hn-storyboard-mode="web-import">
+                    <p className="text-xs opacity-75">
+                        先点右上角 <strong>「复制网页拆镜模板」</strong> 发给您的 Gemini Pro 网页版，聊满意后把输出的 JSON（支持直接含 ```json 代码块或对话文字）粘贴到下方，<strong>0 费用</strong>一键载入分镜审核表：
+                    </p>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div className="space-y-1">
+                            <label className="block text-xs opacity-75">默认画幅比例</label>
+                            <Select<HNHandoffAspectRatio>
                                 size="small"
-                                type="primary"
-                                loading={runningImport}
-                                disabled={!hnProjectId || busy || !rawImportJson.trim()}
-                                onClick={() => void handleImport()}
-                            >
-                                解析并载入分镜表
-                            </Button>
+                                className="w-full"
+                                value={aspectRatio}
+                                onChange={setAspectRatio}
+                                options={ASPECT_OPTIONS}
+                                disabled={busy}
+                            />
+                        </div>
+                        <div className="space-y-1">
+                            <label className="block text-xs opacity-75">风格备注（可选）</label>
+                            <Input
+                                size="small"
+                                maxLength={300}
+                                value={styleHint}
+                                onChange={(e) => setStyleHint(e.target.value)}
+                                placeholder="例如：柯达 2383 电影感"
+                                disabled={busy}
+                            />
                         </div>
                     </div>
-                ) : null}
-            </div>
+                    <Input.TextArea
+                        rows={5}
+                        value={rawImportJson}
+                        onChange={(e) => setRawImportJson(e.target.value)}
+                        placeholder='粘贴 Gemini 网页版输出的 JSON（支持直接带 ```json 代码块、对话前缀或纯数组）…'
+                        disabled={busy}
+                    />
+                    <div className="flex justify-end">
+                        <Button
+                            size="small"
+                            type="primary"
+                            icon={<FileJson className="size-3.5" />}
+                            loading={runningImport}
+                            disabled={!hnProjectId || busy || !rawImportJson.trim()}
+                            onClick={() => void handleImport()}
+                        >
+                            解析并载入分镜表
+                        </Button>
+                    </div>
+                </div>
+            )}
 
             {statusError ? (
                 <p role="alert" className="text-xs text-red-500">
@@ -558,7 +554,7 @@ export function HNStoryboardBreakdownPanel({
 
                 {shots.length === 0 ? (
                     <p className="rounded border border-dashed p-3 text-xs opacity-70">
-                        输入剧本点击「调用 Gemini CLI 自动拆镜」，或粘贴 Gemini 网页版分镜 JSON；拆出的镜头可在此逐条修改提示词、时长与字幕，确认后再一键批量建镜（严格零云端生片扣费）。
+                        可用 <strong>AI Studio API 自动拆镜</strong> 或 <strong>Gemini 网页版分镜导入（0 费用）</strong> 生成镜头表；确认或微调每镜提示词与字幕后一键批量建镜（严格零云端生片扣费）。
                     </p>
                 ) : (
                     <div className="space-y-2 max-h-96 overflow-y-auto pr-1">

@@ -30,6 +30,7 @@ param(
     [ValidateSet("inline", "uri")]
     [string]$GoogleDeliveryMode = "inline",
     [string]$GoogleOutputBucket = "",
+    [string]$GeminiApiKey = "",
     [switch]$BuildFrontend,
     [switch]$DryRun,
     [switch]$HealthCheckOnly
@@ -169,6 +170,11 @@ if ($GeminiCLIExe) {
 } else {
     Write-Host "GeminiCLI    : not found (web JSON import still works; install @google/gemini-cli to enable auto-breakdown)"
 }
+if ($GeminiApiKey -or $env:HN_GEMINI_API_KEY -or $env:GEMINI_API_KEY) {
+    Write-Host "AIStudio     : configured (backend env only; never exposed to browser)"
+} else {
+    Write-Host "AIStudio     : not configured (set HN_GEMINI_API_KEY or pass -GeminiApiKey to enable AI Studio auto-breakdown)"
+}
 if ($GoogleProjectId) {
     Write-Host "GoogleMode   : configured (project=$GoogleProjectId, delivery=$GoogleDeliveryMode)"
 } else {
@@ -185,7 +191,8 @@ $managedVars = @(
     "PATH", "GOTOOLCHAIN", "GOPROXY", "GOTELEMETRY", "GOMODCACHE", "GOCACHE",
     "NEXT_TELEMETRY_DISABLED", "PORT", "HN_PROJECTS_ROOT", "DATABASE_DSN", "AI_LOG_DIR",
     "GIN_MODE", "API_BASE_URL", "HN_GOOGLE_PROJECT_ID", "HN_GOOGLE_DELIVERY_MODE", "HN_GOOGLE_OUTPUT_BUCKET",
-    "HN_GEMINI_CLI_PATH", "HN_GEMINI_PROFILES_ROOT"
+    "HN_GEMINI_CLI_PATH", "HN_GEMINI_PROFILES_ROOT", "HN_GEMINI_API_KEY", "GEMINI_API_KEY",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"
 )
 foreach ($k in $managedVars) {
     $prevEnv[$k] = [System.Environment]::GetEnvironmentVariable($k, "Process")
@@ -304,6 +311,19 @@ try {
     if ($GeminiCLIExe) {
         $env:HN_GEMINI_CLI_PATH = $GeminiCLIExe
     }
+    if ($GeminiApiKey) {
+        $env:HN_GEMINI_API_KEY = $GeminiApiKey
+    }
+    if (-not $env:HTTPS_PROXY -and -not $env:HTTP_PROXY) {
+        $localProxy = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 7890 -State Listen -ErrorAction SilentlyContinue
+        if ($localProxy) {
+            $env:HTTP_PROXY = "http://127.0.0.1:7890"
+            $env:HTTPS_PROXY = "http://127.0.0.1:7890"
+            if (-not $env:NO_PROXY) {
+                $env:NO_PROXY = "127.0.0.1,localhost"
+            }
+        }
+    }
     if ($GoogleProjectId) {
         $env:HN_GOOGLE_PROJECT_ID = $GoogleProjectId
         $env:HN_GOOGLE_DELIVERY_MODE = $GoogleDeliveryMode
@@ -317,6 +337,12 @@ try {
     Wait-HttpReady "$backendUrl/api/health" $backendProc 25
     Write-Host "    Backend ready: $backendUrl/api/health"
 
+    # Strip backend-only API keys and outbound proxy vars before launching Next.js
+    # so the frontend process never sees secrets or routes loopback API calls via proxy.
+    foreach ($backendOnlyVar in @("HN_GEMINI_API_KEY", "GEMINI_API_KEY", "HTTP_PROXY", "HTTPS_PROXY")) {
+        [System.Environment]::SetEnvironmentVariable($backendOnlyVar, $null, "Process")
+    }
+    $env:NO_PROXY = "127.0.0.1,localhost"
     $env:API_BASE_URL = $backendUrl
     Write-Host ">>> Starting Next.js frontend on $frontendUrl ..."
     $frontendProc = Start-Process -FilePath $BunExe -ArgumentList @("run", "next", "start", "-H", "127.0.0.1", "-p", "$FrontendPort") -WorkingDirectory $webDir -PassThru -NoNewWindow
