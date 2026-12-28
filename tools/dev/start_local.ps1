@@ -151,6 +151,53 @@ $serverBinDir = Join-Path $workspaceRoot "temp\bin"
 $serverBin = Join-Path $serverBinDir "infinite-canvas-server.exe"
 $dbPath = Join-Path $DataDir "infinite-canvas.db"
 $aiLogDir = Join-Path $DataDir "ai-logs"
+$aiStudioKeyFile = Join-Path (Join-Path $DataDir "secrets") "aistudio_key.dpapi"
+
+function Test-SafeKeystoreFile([string]$path) {
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        return $false
+    }
+    $parent = Split-Path -Parent $path
+    foreach ($p in @($DataDir, $parent, $path)) {
+        if (Test-Path -LiteralPath $p) {
+            $item = Get-Item -LiteralPath $p -Force
+            if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                return $false
+            }
+        }
+    }
+    $fi = Get-Item -LiteralPath $path -Force
+    return ($fi.Length -gt 0 -and $fi.Length -le 16384)
+}
+
+function Read-EncryptedAIStudioKey([string]$path) {
+    if (-not (Test-SafeKeystoreFile $path)) {
+        return ""
+    }
+    $sec = $null
+    $bstr = [IntPtr]::Zero
+    try {
+        $cipher = ([System.IO.File]::ReadAllText($path, [System.Text.Encoding]::ASCII)).Trim()
+        if (-not $cipher) { return "" }
+        $sec = ConvertTo-SecureString -String $cipher
+        $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+        $plain = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+        if ($null -eq $plain) { return "" }
+        return $plain.Trim()
+    } catch {
+        Write-Warning "Failed to decrypt local AI Studio keystore ($path); ignoring saved key."
+        return ""
+    } finally {
+        if ($bstr -ne [IntPtr]::Zero) {
+            [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+        }
+        if ($null -ne $sec) {
+            $sec.Dispose()
+        }
+    }
+}
+
+$hasEncryptedAIStudioKey = Test-SafeKeystoreFile $aiStudioKeyFile
 
 Write-Host "=== HN_AI_IC Local Launcher ==="
 Write-Host "RepoRoot     : $repoRoot"
@@ -172,8 +219,10 @@ if ($GeminiCLIExe) {
 }
 if ($GeminiApiKey -or $env:HN_GEMINI_API_KEY -or $env:GEMINI_API_KEY) {
     Write-Host "AIStudio     : configured (backend env only; never exposed to browser)"
+} elseif ($hasEncryptedAIStudioKey) {
+    Write-Host "AIStudio     : configured (local DPAPI keystore; backend env only; never exposed to browser)"
 } else {
-    Write-Host "AIStudio     : not configured (set HN_GEMINI_API_KEY or pass -GeminiApiKey to enable AI Studio auto-breakdown)"
+    Write-Host "AIStudio     : not configured (run tools\dev\set_aistudio_key.ps1 once or set HN_GEMINI_API_KEY)"
 }
 if ($GoogleProjectId) {
     Write-Host "GoogleMode   : configured (project=$GoogleProjectId, delivery=$GoogleDeliveryMode)"
@@ -313,15 +362,22 @@ try {
     }
     if ($GeminiApiKey) {
         $env:HN_GEMINI_API_KEY = $GeminiApiKey
+    } elseif (-not $env:HN_GEMINI_API_KEY -and -not $env:GEMINI_API_KEY -and $hasEncryptedAIStudioKey) {
+        $loadedAIStudioKey = Read-EncryptedAIStudioKey $aiStudioKeyFile
+        if ($loadedAIStudioKey) {
+            $env:HN_GEMINI_API_KEY = $loadedAIStudioKey
+            $loadedAIStudioKey = ""
+        }
     }
     if (-not $env:HTTPS_PROXY -and -not $env:HTTP_PROXY) {
-        $localProxy = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 7890 -State Listen -ErrorAction SilentlyContinue
+        $localProxy = Get-NetTCPConnection -LocalPort 7890 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($localProxy) {
             $env:HTTP_PROXY = "http://127.0.0.1:7890"
             $env:HTTPS_PROXY = "http://127.0.0.1:7890"
             if (-not $env:NO_PROXY) {
                 $env:NO_PROXY = "127.0.0.1,localhost"
             }
+            Write-Host "BackendProxy : http://127.0.0.1:7890 (auto-detected for Go backend only)"
         }
     }
     if ($GoogleProjectId) {

@@ -63,11 +63,17 @@ func HNStoryboardBreakdown(w http.ResponseWriter, r *http.Request, projectID str
 	case errors.Is(err, service.ErrHNStoryboardUnavailable):
 		FailWithStatus(w, http.StatusServiceUnavailable, "当前拆镜渠道不可用，请切换 AI Studio API 或使用 Gemini 网页 JSON 导入")
 	case errors.Is(err, service.ErrHNStoryboardAuthRequired):
-		FailWithStatus(w, http.StatusUnauthorized, "AI Studio API Key 未配置或鉴权失败（请在启动后端时设置环境变量 HN_GEMINI_API_KEY，或使用网页 JSON 导入）")
+		FailWithStatus(w, http.StatusUnauthorized, "AI Studio API Key 未配置或无效（请在启动后端时检查环境变量 HN_GEMINI_API_KEY，或使用网页 JSON 导入）")
+	case errors.Is(err, service.ErrHNStoryboardGeoBlocked):
+		FailWithStatus(w, http.StatusForbidden, "当前代理节点所在地区不支持 Google AI Studio API（例如香港/澳门节点会被拒绝），请将代理切换至美国、日本或新加坡节点后重试")
+	case errors.Is(err, service.ErrHNStoryboardModelNotFound):
+		FailWithStatus(w, http.StatusNotFound, "所选 AI Studio 模型已下线或当前账号不可用（404），请切换其他模型（推荐 gemini-3.5-flash-lite）")
 	case errors.Is(err, service.ErrHNStoryboardRateLimited):
-		FailWithStatus(w, http.StatusTooManyRequests, "AI Studio API 请求触发速率/配额上限，请稍后再试或切换 gemini-2.5-flash-lite / 网页 JSON 导入")
+		FailWithStatus(w, http.StatusTooManyRequests, "AI Studio API 请求触发速率/配额上限，请稍后再试或切换 gemini-3.5-flash-lite / 网页 JSON 导入")
+	case errors.Is(err, service.ErrHNStoryboardOverloaded):
+		FailWithStatus(w, http.StatusServiceUnavailable, "AI Studio 模型当前繁忙（503），请稍后重试或切换其他模型")
 	case errors.Is(err, service.ErrHNStoryboardExecution):
-		FailWithStatus(w, http.StatusBadGateway, "自动拆镜执行失败或返回格式无法解析，请检查网络代理后重试")
+		FailWithStatus(w, http.StatusBadGateway, "自动拆镜执行失败或返回格式无法解析，请查看后端终端日志并检查代理节点后重试")
 	default:
 		FailWithStatus(w, http.StatusInternalServerError, "HN 剧本自动拆镜失败")
 	}

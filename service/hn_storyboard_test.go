@@ -205,7 +205,7 @@ func TestStoryboardAIStudioBreakdownAndHeaderOnlyAuth(t *testing.T) {
 		ScriptText:      "海边灯塔在黎明前亮起，海浪拍打礁石溅起金色水花。",
 		TargetShotCount: 2,
 		AspectRatio:     "16:9",
-		Model:           "gemini-2.5-flash",
+		Model:           "gemini-3.5-flash-lite",
 	}); !errors.Is(err, ErrHNStoryboardAuthRequired) {
 		t.Fatalf("expected ErrHNStoryboardAuthRequired when key missing, got %v", err)
 	}
@@ -233,7 +233,7 @@ func TestStoryboardAIStudioBreakdownAndHeaderOnlyAuth(t *testing.T) {
 	})
 
 	t.Setenv("HN_GEMINI_API_KEY", "test-aistudio-key-xyz")
-	if st := InspectHNAIStudioStatus(); !st.Configured || st.DefaultModel != "gemini-2.5-flash" {
+	if st := InspectHNAIStudioStatus(); !st.Configured || st.DefaultModel != "gemini-3.5-flash-lite" {
 		t.Fatalf("unexpected configured AI Studio status: %+v", st)
 	}
 
@@ -241,15 +241,15 @@ func TestStoryboardAIStudioBreakdownAndHeaderOnlyAuth(t *testing.T) {
 		ScriptText:      "海边灯塔在黎明前亮起，海浪拍打礁石溅起金色水花。",
 		TargetShotCount: 2,
 		AspectRatio:     "16:9",
-		Model:           "gemini-2.5-pro",
+		Model:           "gemini-3.8-flash",
 	})
 	if err != nil {
 		t.Fatalf("AI Studio breakdown failed: %v", err)
 	}
-	if gotKeyHeader != "test-aistudio-key-xyz" || gotQuery != "" || gotPath != "/v1beta/models/gemini-2.5-pro:generateContent" {
+	if gotKeyHeader != "test-aistudio-key-xyz" || gotQuery != "" || gotPath != "/v1beta/models/gemini-3.8-flash:generateContent" {
 		t.Fatalf("unexpected request auth/path: key=%q query=%q path=%q", gotKeyHeader, gotQuery, gotPath)
 	}
-	if draft.Title != "灯塔破晓" || len(draft.Shots) != 2 || draft.Source != "ai-studio" || draft.Model != "gemini-2.5-pro" {
+	if draft.Title != "灯塔破晓" || len(draft.Shots) != 2 || draft.Source != "ai-studio" || draft.Model != "gemini-3.8-flash" {
 		t.Fatalf("unexpected AI Studio draft: %+v", draft)
 	}
 	genCfg, _ := gotReq["generationConfig"].(map[string]any)
@@ -262,7 +262,7 @@ func TestStoryboardAIStudioBreakdownAndHeaderOnlyAuth(t *testing.T) {
 		Title:       draft.Title,
 		AspectRatio: draft.AspectRatio,
 		Source:      "ai-studio",
-		Model:       "gemini-2.5-pro",
+		Model:       "gemini-3.8-flash",
 		Shots:       draft.Shots,
 	})
 	if err != nil || applied.AppliedCount != 2 || applied.PreparedCount != 2 {
@@ -300,7 +300,7 @@ func TestStoryboardAIStudioSecurityAndErrorHandling(t *testing.T) {
 	hnAIStudioHTTPClient = func() *http.Client { return realClient }
 	hnAIStudioBaseURL = func() string { return redirectSrv.URL }
 
-	if _, err := runHNAIStudioStoryboardRequest(context.Background(), "gemini-2.5-flash", "test prompt"); !errors.Is(err, ErrHNStoryboardExecution) {
+	if _, err := runHNAIStudioStoryboardRequest(context.Background(), "gemini-3.5-flash-lite", "test prompt"); !errors.Is(err, ErrHNStoryboardExecution) {
 		t.Fatalf("expected ErrHNStoryboardExecution on 302 redirect, got %v", err)
 	}
 	if redirectHits != 0 {
@@ -314,10 +314,14 @@ func TestStoryboardAIStudioSecurityAndErrorHandling(t *testing.T) {
 		body    string
 		wantErr error
 	}{
-		{name: "401 unauthorized", status: http.StatusUnauthorized, body: `{"error":"bad key"}`, wantErr: ErrHNStoryboardAuthRequired},
-		{name: "403 forbidden", status: http.StatusForbidden, body: `{"error":"forbidden"}`, wantErr: ErrHNStoryboardAuthRequired},
-		{name: "429 rate limited", status: http.StatusTooManyRequests, body: `{"error":"quota"}`, wantErr: ErrHNStoryboardRateLimited},
-		{name: "500 server error", status: http.StatusInternalServerError, body: `{"error":"boom"}`, wantErr: ErrHNStoryboardExecution},
+		{name: "400 api key invalid", status: http.StatusBadRequest, body: `{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}}`, wantErr: ErrHNStoryboardAuthRequired},
+		{name: "400 geo blocked", status: http.StatusBadRequest, body: `{"error":{"code":400,"message":"User location is not supported for the API use.","status":"FAILED_PRECONDITION"}}`, wantErr: ErrHNStoryboardGeoBlocked},
+		{name: "401 unauthorized", status: http.StatusUnauthorized, body: `{"error":{"message":"bad key"}}`, wantErr: ErrHNStoryboardAuthRequired},
+		{name: "403 forbidden", status: http.StatusForbidden, body: `{"error":{"message":"forbidden"}}`, wantErr: ErrHNStoryboardAuthRequired},
+		{name: "404 model not found", status: http.StatusNotFound, body: `{"error":{"code":404,"status":"NOT_FOUND","message":"This model is no longer available to new users."}}`, wantErr: ErrHNStoryboardModelNotFound},
+		{name: "429 rate limited", status: http.StatusTooManyRequests, body: `{"error":{"status":"RESOURCE_EXHAUSTED","message":"quota"}}`, wantErr: ErrHNStoryboardRateLimited},
+		{name: "503 overloaded", status: http.StatusServiceUnavailable, body: `{"error":{"status":"UNAVAILABLE","message":"The model is overloaded."}}`, wantErr: ErrHNStoryboardOverloaded},
+		{name: "500 server error", status: http.StatusInternalServerError, body: `{"error":{"message":"boom"}}`, wantErr: ErrHNStoryboardExecution},
 		{name: "malformed json", status: http.StatusOK, body: `{not-valid-json`, wantErr: ErrHNStoryboardExecution},
 		{name: "oversized response", status: http.StatusOK, body: strings.Repeat("a", hnAIStudioMaxRespBytes+128), wantErr: ErrHNStoryboardExecution},
 	}
@@ -332,9 +336,24 @@ func TestStoryboardAIStudioSecurityAndErrorHandling(t *testing.T) {
 			defer srv.Close()
 
 			hnAIStudioBaseURL = func() string { return srv.URL }
-			if _, err := runHNAIStudioStoryboardRequest(context.Background(), "gemini-2.5-flash", "test prompt"); !errors.Is(err, tc.wantErr) {
+			if _, err := runHNAIStudioStoryboardRequest(context.Background(), "gemini-3.5-flash-lite", "test prompt"); !errors.Is(err, tc.wantErr) {
 				t.Fatalf("case %s: expected %v, got %v", tc.name, tc.wantErr, err)
 			}
 		})
+	}
+
+	// 3. Skip Gemini 2.5 thought=true parts and redact AIza keys in diagnostic sanitizer.
+	thoughtSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"thought":true,"text":"Thinking with {braces}"},{"text":"{\"title\":\"OK\",\"shots\":[]}"}]}}]}`))
+	}))
+	defer thoughtSrv.Close()
+	hnAIStudioBaseURL = func() string { return thoughtSrv.URL }
+	gotText, err := runHNAIStudioStoryboardRequest(context.Background(), "gemini-3.5-flash-lite", "test prompt")
+	if err != nil || gotText != `{"title":"OK","shots":[]}` {
+		t.Fatalf("expected thought part skipped, got text=%q err=%v", gotText, err)
+	}
+	if redacted := sanitizeHNAIStudioDiagnostic("bad key AIzaSyAbCdEf1234567890xyz"); strings.Contains(redacted, "AIzaSy") || !strings.Contains(redacted, "[REDACTED_KEY]") {
+		t.Fatalf("expected AIza key redacted, got %q", redacted)
 	}
 }

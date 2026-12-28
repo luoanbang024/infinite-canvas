@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"strings"
 	"sync"
@@ -549,6 +550,7 @@ func BreakdownHNStoryboardWithGeminiCLI(ctx context.Context, root, projectID str
 		}
 		draft, err = ParseAndValidateHNStoryboardJSON(responseText, projectID, aspectRatio, styleHint, "ai-studio", model, "")
 		if err != nil {
+			log.Printf("[hn-storyboard] ai-studio storyboard schema validation failed: model=%s respBytes=%d err=%v", model, len(responseText), err)
 			return HNStoryboardDraft{}, ErrHNStoryboardExecution
 		}
 	} else {

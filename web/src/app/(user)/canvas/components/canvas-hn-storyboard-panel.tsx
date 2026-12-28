@@ -17,9 +17,11 @@ import {
 } from "@/services/hn/local-storyboard";
 
 const AISTUDIO_MODEL_OPTIONS: Array<{ label: string; value: HNAIStudioModel }> = [
-    { label: "gemini-2.5-flash（推荐 · 速度快 / 支持免费档）", value: "gemini-2.5-flash" },
-    { label: "gemini-2.5-pro（高阶精拆 · 强镜头感）", value: "gemini-2.5-pro" },
-    { label: "gemini-2.5-flash-lite（极速轻量）", value: "gemini-2.5-flash-lite" },
+    { label: "gemini-3.5-flash-lite（推荐 · 极速 / 新账号免费档可用）", value: "gemini-3.5-flash-lite" },
+    { label: "gemini-3.8-flash（旗舰 Flash · 强分镜与逻辑）", value: "gemini-3.8-flash" },
+    { label: "gemini-3.6-flash（稳定 Flash）", value: "gemini-3.6-flash" },
+    { label: "gemini-3-flash-preview（Flash 预览版）", value: "gemini-3-flash-preview" },
+    { label: "gemini-3.1-pro-preview（Pro 高阶精拆）", value: "gemini-3.1-pro-preview" },
 ];
 
 const ASPECT_OPTIONS: Array<{ label: string; value: HNHandoffAspectRatio }> = [
@@ -30,7 +32,7 @@ const ASPECT_OPTIONS: Array<{ label: string; value: HNHandoffAspectRatio }> = [
 
 type InputMode = "aistudio" | "web-import";
 
-const LAUNCH_KEY_HINT = `$env:HN_GEMINI_API_KEY="你的AI_Studio_Key"; powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\\dev\\start_local.ps1`;
+const LAUNCH_KEY_HINT = `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\\dev\\set_aistudio_key.ps1`;
 
 export function HNStoryboardBreakdownPanel({
     hnProjectId,
@@ -54,7 +56,7 @@ export function HNStoryboardBreakdownPanel({
     const [targetShotCount, setTargetShotCount] = useState(5);
     const [aspectRatio, setAspectRatio] = useState<HNHandoffAspectRatio>("16:9");
     const [styleHint, setStyleHint] = useState("电影感自然光影，写实质感");
-    const [model, setModel] = useState<HNAIStudioModel>("gemini-2.5-flash");
+    const [model, setModel] = useState<HNAIStudioModel>("gemini-3.5-flash-lite");
 
     const [rawImportJson, setRawImportJson] = useState("");
     const [copiedHint, setCopiedHint] = useState<string | null>(null);
@@ -107,7 +109,7 @@ export function HNStoryboardBreakdownPanel({
         setScriptText("");
         setRawImportJson("");
         setTargetShotCount(5);
-        setModel("gemini-2.5-flash");
+        setModel("gemini-3.5-flash-lite");
         setAspectRatio("16:9");
         setStyleHint("电影感自然光影，写实质感");
         setDraftSource("ai-studio");
@@ -365,7 +367,7 @@ export function HNStoryboardBreakdownPanel({
                             title="后端尚未配置 AI Studio API Key（浏览器零接触密钥）"
                             description={
                                 <div className="space-y-1.5 text-xs">
-                                    <p>在启动本地服务时通过进程环境变量传入您的 AI Studio Key 即可启用直连拆镜（绝不写入仓库或浏览器）：</p>
+                                    <p>在本地终端运行一次加密保存命令写入您的 AI Studio Key（使用 Windows DPAPI 本机加密存入仓库外，绝不进 Git 或浏览器），之后直接启动服务即可自动生效：</p>
                                     <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-stone-100 px-2 py-1 dark:bg-stone-900">
                                         <code className="break-all">{LAUNCH_KEY_HINT}</code>
                                         <Button
@@ -373,7 +375,7 @@ export function HNStoryboardBreakdownPanel({
                                             icon={<Copy className="size-3" />}
                                             onClick={() => void copyText(LAUNCH_KEY_HINT, "env")}
                                         >
-                                            {copiedHint === "env" ? "已复制" : "复制启动命令"}
+                                            {copiedHint === "env" ? "已复制" : "复制配置命令"}
                                         </Button>
                                     </div>
                                 </div>

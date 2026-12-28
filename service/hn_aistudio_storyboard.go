@@ -7,15 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 )
 
 const (
 	hnAIStudioDefaultEndpoint = "https://generativelanguage.googleapis.com"
-	hnAIStudioDefaultModel    = "gemini-2.5-flash"
+	hnAIStudioDefaultModel    = "gemini-3.5-flash-lite"
 	hnAIStudioHTTPTimeout     = 90 * time.Second
 	hnAIStudioMaxRespBytes    = 4 << 20
 )
@@ -23,12 +25,22 @@ const (
 var (
 	// ErrHNStoryboardRateLimited indicates AI Studio API returned HTTP 429 rate/quota limit.
 	ErrHNStoryboardRateLimited = errors.New("HN_STORYBOARD_RATE_LIMITED")
+	// ErrHNStoryboardGeoBlocked indicates the outbound proxy/IP region is not supported by Google AI Studio.
+	ErrHNStoryboardGeoBlocked = errors.New("HN_STORYBOARD_GEO_BLOCKED")
+	// ErrHNStoryboardOverloaded indicates AI Studio returned HTTP 503 service unavailable/overloaded.
+	ErrHNStoryboardOverloaded = errors.New("HN_STORYBOARD_OVERLOADED")
+	// ErrHNStoryboardModelNotFound indicates AI Studio returned HTTP 404 for a deprecated/unavailable model.
+	ErrHNStoryboardModelNotFound = errors.New("HN_STORYBOARD_MODEL_NOT_FOUND")
+
+	hnAIStudioKeyLikePattern = regexp.MustCompile(`AIza[0-9A-Za-z\-_]{10,}`)
 )
 
 var hnAIStudioAllowedModels = []string{
-	"gemini-2.5-flash",
-	"gemini-2.5-pro",
-	"gemini-2.5-flash-lite",
+	"gemini-3.5-flash-lite",
+	"gemini-3.8-flash",
+	"gemini-3.6-flash",
+	"gemini-3-flash-preview",
+	"gemini-3.1-pro-preview",
 }
 
 // HNAIStudioStatus reports strictly non-secret backend readiness for Google AI Studio API.
@@ -108,7 +120,6 @@ func buildHNAIStudioRequestBody(prompt string) ([]byte, error) {
 			},
 		},
 		"generationConfig": map[string]any{
-			"temperature":      0.7,
 			"responseMimeType": "application/json",
 			"responseSchema": map[string]any{
 				"type": "OBJECT",
@@ -141,6 +152,58 @@ func buildHNAIStudioRequestBody(prompt string) ([]byte, error) {
 	return json.Marshal(reqPayload)
 }
 
+func sanitizeHNAIStudioDiagnostic(raw string) string {
+	cleaned := hnAIStudioKeyLikePattern.ReplaceAllString(raw, "[REDACTED_KEY]")
+	cleaned = strings.ReplaceAll(cleaned, "\r", " ")
+	cleaned = strings.ReplaceAll(cleaned, "\n", " ")
+	cleaned = strings.TrimSpace(cleaned)
+	if len(cleaned) > 180 {
+		cleaned = cleaned[:180] + "..."
+	}
+	return cleaned
+}
+
+func classifyHNAIStudioHTTPError(statusCode int, rawResp []byte) (error, string, string) {
+	var errBody struct {
+		Error struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+			Status  string `json:"status"`
+			Details []struct {
+				Reason string `json:"reason"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(rawResp, &errBody)
+	gStatus := strings.TrimSpace(errBody.Error.Status)
+	gMsg := sanitizeHNAIStudioDiagnostic(errBody.Error.Message)
+	lowerMsg := strings.ToLower(gMsg)
+	hasReason := func(target string) bool {
+		for _, d := range errBody.Error.Details {
+			if strings.EqualFold(strings.TrimSpace(d.Reason), target) {
+				return true
+			}
+		}
+		return false
+	}
+
+	switch {
+	case strings.Contains(lowerMsg, "user location is not supported") || strings.Contains(lowerMsg, "location is not supported"):
+		return ErrHNStoryboardGeoBlocked, gStatus, gMsg
+	case statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden ||
+		hasReason("API_KEY_INVALID") || strings.Contains(lowerMsg, "api key not valid") || strings.Contains(lowerMsg, "api_key_invalid"):
+		return ErrHNStoryboardAuthRequired, gStatus, gMsg
+	case statusCode == http.StatusNotFound || strings.EqualFold(gStatus, "NOT_FOUND"):
+		return ErrHNStoryboardModelNotFound, gStatus, gMsg
+	case statusCode == http.StatusTooManyRequests || strings.EqualFold(gStatus, "RESOURCE_EXHAUSTED"):
+		return ErrHNStoryboardRateLimited, gStatus, gMsg
+	case statusCode == http.StatusServiceUnavailable || strings.EqualFold(gStatus, "UNAVAILABLE") || strings.Contains(lowerMsg, "overloaded"):
+		return ErrHNStoryboardOverloaded, gStatus, gMsg
+	default:
+		return ErrHNStoryboardExecution, gStatus, gMsg
+	}
+}
+
 func runHNAIStudioStoryboardRequest(ctx context.Context, model, prompt string) (string, error) {
 	apiKey, ok := resolveHNAIStudioAPIKey()
 	if !ok {
@@ -163,39 +226,43 @@ func runHNAIStudioStoryboardRequest(ctx context.Context, model, prompt string) (
 
 	resp, err := hnAIStudioHTTPClient().Do(req)
 	if err != nil {
+		log.Printf("[hn-storyboard] ai-studio transport error: model=%s err=%s", model, sanitizeHNAIStudioDiagnostic(err.Error()))
 		return "", ErrHNStoryboardExecution
 	}
 	defer resp.Body.Close()
 
 	rawResp, readErr := io.ReadAll(io.LimitReader(resp.Body, hnAIStudioMaxRespBytes+1))
 	if readErr != nil || len(rawResp) > hnAIStudioMaxRespBytes {
+		log.Printf("[hn-storyboard] ai-studio response read/size error: model=%s status=%d bytes=%d", model, resp.StatusCode, len(rawResp))
 		return "", ErrHNStoryboardExecution
 	}
 
-	switch {
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return "", ErrHNStoryboardAuthRequired
-	case resp.StatusCode == http.StatusTooManyRequests:
-		return "", ErrHNStoryboardRateLimited
-	case resp.StatusCode < 200 || resp.StatusCode >= 300:
-		return "", ErrHNStoryboardExecution
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		mappedErr, gStatus, gMsg := classifyHNAIStudioHTTPError(resp.StatusCode, rawResp)
+		log.Printf("[hn-storyboard] ai-studio http error: model=%s status=%d googleStatus=%q msg=%q", model, resp.StatusCode, gStatus, gMsg)
+		return "", mappedErr
 	}
 
 	var parsed struct {
 		Candidates []struct {
 			Content struct {
 				Parts []struct {
-					Text string `json:"text"`
+					Text    string `json:"text"`
+					Thought bool   `json:"thought"`
 				} `json:"parts"`
 			} `json:"content"`
 		} `json:"candidates"`
 	}
 	if err := json.Unmarshal(rawResp, &parsed); err != nil {
+		log.Printf("[hn-storyboard] ai-studio envelope json parse failed: model=%s", model)
 		return "", ErrHNStoryboardExecution
 	}
 	for _, cand := range parsed.Candidates {
 		var combined strings.Builder
 		for _, part := range cand.Content.Parts {
+			if part.Thought {
+				continue
+			}
 			if strings.TrimSpace(part.Text) != "" {
 				combined.WriteString(part.Text)
 			}
@@ -204,5 +271,6 @@ func runHNAIStudioStoryboardRequest(ctx context.Context, model, prompt string) (
 			return text, nil
 		}
 	}
+	log.Printf("[hn-storyboard] ai-studio returned empty candidates/text: model=%s candidates=%d", model, len(parsed.Candidates))
 	return "", ErrHNStoryboardExecution
 }

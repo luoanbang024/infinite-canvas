@@ -2,7 +2,12 @@ import { isHNProjectId, localBackendURL } from "./local-reference";
 import { isHNHandoffAspectRatio, type HNHandoffAspectRatio } from "./local-handoff";
 
 export type HNStoryboardProvider = "ai-studio" | "gemini-cli";
-export type HNAIStudioModel = "gemini-2.5-flash" | "gemini-2.5-pro" | "gemini-2.5-flash-lite";
+export type HNAIStudioModel =
+    | "gemini-3.5-flash-lite"
+    | "gemini-3.8-flash"
+    | "gemini-3.6-flash"
+    | "gemini-3-flash-preview"
+    | "gemini-3.1-pro-preview";
 export type HNGeminiCLIModel = "gemini-2.5-pro" | "auto" | "gemini-3.5-flash" | "gemini-3.1-flash-lite";
 export type HNGeminiCLIProfileId = "default" | "pro-1" | "pro-2";
 
@@ -342,7 +347,7 @@ export async function breakdownHNStoryboard(
                 targetShotCount: input.targetShotCount ?? 5,
                 aspectRatio: input.aspectRatio ?? "16:9",
                 styleHint: input.styleHint?.trim() ?? "",
-                model: input.model ?? (provider === "ai-studio" ? "gemini-2.5-flash" : "gemini-2.5-pro"),
+                model: input.model ?? (provider === "ai-studio" ? "gemini-3.5-flash-lite" : "gemini-2.5-pro"),
                 ...(provider === "gemini-cli" ? { profile: input.profile ?? "pro-1" } : {}),
             }),
         }

@@ -73,8 +73,8 @@ test("storyboard client executes status, breakdown, import, and apply with stric
                         projectId: "proj-sb-1",
                         aiStudio: {
                             configured: true,
-                            defaultModel: "gemini-2.5-flash",
-                            models: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite"],
+                            defaultModel: "gemini-3.5-flash-lite",
+                            models: ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"],
                         },
                         cli: {
                             available: true,
@@ -116,7 +116,7 @@ test("storyboard client executes status, breakdown, import, and apply with stric
             provider: "ai-studio",
             scriptText: "清晨海浪拍打着古老的礁石，远方的灯塔缓缓亮起。",
             targetShotCount: 3,
-            model: "gemini-2.5-flash",
+            model: "gemini-3.5-flash-lite",
         },
         { request }
     );
