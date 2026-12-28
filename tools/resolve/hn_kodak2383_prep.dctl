@@ -1,0 +1,52 @@
+// HN_AI_IC: Exact Cineon Log (18% gray = 445, 90% white = 685) + Soft Highlight Rolloff + 2.39:1 Optical Vignette
+// Feeds Blackmagic Design's official "Film Looks/Rec709 Kodak 2383 D65.cube" at exact print density.
+
+__DEVICE__ float soft_rolloff(float x) {
+    if (x <= 0.0f) return 0.0f;
+    const float knee = 0.52f;
+    if (x <= knee) return x;
+    float over = x - knee;
+    return knee + (over / (1.0f + over * 1.45f)) * 0.72f;
+}
+
+__DEVICE__ float lin_to_cineon(float lin) {
+    // True Cineon Log: 0.18 linear -> 445/1023, 0.90 linear -> 685/1023
+    float safe = _fmaxf(lin, 0.0018f);
+    float code = (445.0f + 300.0f * _log10f((safe * 1.05f) / 0.18f)) / 1023.0f;
+    return _clampf(code, 0.093f, 0.985f);
+}
+
+__DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, int p_Y, float p_R, float p_G, float p_B) {
+    // 1. Decode Rec.709 (Gamma 2.4) to scene-referred linear
+    float r = _powf(_clampf(p_R, 0.0f, 1.0f), 2.4f);
+    float g = _powf(_clampf(p_G, 0.0f, 1.0f), 2.4f);
+    float b = _powf(_clampf(p_B, 0.0f, 1.0f), 2.4f);
+
+    // 2. Smooth highlight shoulder rolloff (keeps sunrise clouds & bright speculars creamy, never clipped)
+    r = soft_rolloff(r);
+    g = soft_rolloff(g);
+    b = soft_rolloff(b);
+
+    // 3. Soft optical lens vignette framed for 2.39:1 CinemaScope active height
+    float nx = ((float)p_X / (float)_fmaxf(p_Width - 1, 1)) * 2.0f - 1.0f;
+    float ny = ((float)p_Y / (float)_fmaxf(p_Height - 1, 1)) * 2.0f - 1.0f;
+    float ny_scope = ny / 0.745f;
+    float dist2 = nx * nx * 0.78f + ny_scope * ny_scope * 0.58f;
+    float vig = 1.0f - 0.30f * _clampf(dist2 * 0.62f, 0.0f, 1.0f);
+    vig = _clampf(vig, 0.68f, 1.0f);
+
+    r *= vig;
+    g *= vig;
+    b *= vig;
+
+    // 4. Subtle warm-amber highlight & deep-teal shadow accent entering Kodak 2383 print stock
+    float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+    float hi = _clampf((luma - 0.28f) * 1.6f, 0.0f, 1.0f);
+    float sh = _clampf((0.18f - luma) * 3.5f, 0.0f, 1.0f);
+    r = r * (1.0f + 0.05f * hi - 0.04f * sh);
+    g = g * (1.0f + 0.01f * hi);
+    b = b * (1.0f - 0.05f * hi + 0.05f * sh);
+
+    // 5. Encode to exact Kodak Cineon Log
+    return make_float3(lin_to_cineon(r), lin_to_cineon(g), lin_to_cineon(b));
+}

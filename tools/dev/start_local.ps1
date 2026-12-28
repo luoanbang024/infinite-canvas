@@ -22,6 +22,7 @@ param(
     [string]$DataDir = "",
     [string]$GoPath = "",
     [string]$BunPath = "",
+    [string]$FFmpegPath = "",
     [string]$GoModCache = "",
     [string]$GoBuildCache = "",
     [string]$GoogleProjectId = "",
@@ -100,6 +101,31 @@ $BunExe = Resolve-Tool $BunPath "bun" @(
     (Join-Path $env:USERPROFILE ".bun\bin\bun.exe")
 )
 
+function Resolve-OptionalTool([string]$explicit, [string]$cmdName, [string[]]$fallbacks) {
+    if ($explicit) {
+        if (-not (Test-Path -LiteralPath $explicit)) {
+            throw "Specified $cmdName path not found: $explicit"
+        }
+        return (Resolve-Path -LiteralPath $explicit).Path
+    }
+    $found = Get-Command $cmdName -ErrorAction SilentlyContinue
+    if ($found -and $found.Source) {
+        return $found.Source
+    }
+    foreach ($candidate in $fallbacks) {
+        if (Test-Path -LiteralPath $candidate) {
+            return (Resolve-Path -LiteralPath $candidate).Path
+        }
+    }
+    return ""
+}
+
+$FFmpegExe = Resolve-OptionalTool $FFmpegPath "ffmpeg" @(
+    (Join-Path $workspaceRoot "temp\toolchain\ffmpeg\bin\ffmpeg.exe"),
+    "C:\ffmpeg6.0\bin\ffmpeg.exe",
+    "C:\ffmpeg\bin\ffmpeg.exe"
+)
+
 if (-not $GoModCache) {
     $fallbackMod = Join-Path $workspaceRoot "temp\go-mod-cache"
     if (Test-Path -LiteralPath $fallbackMod) {
@@ -128,6 +154,11 @@ Write-Host "Backend      : $backendUrl"
 Write-Host "Frontend     : $frontendUrl/canvas"
 Write-Host "Go           : $GoExe"
 Write-Host "Bun          : $BunExe"
+if ($FFmpegExe) {
+    Write-Host "FFmpeg       : $FFmpegExe"
+} else {
+    Write-Host "FFmpeg       : not found (FCPXML/SRT still works; pass -FFmpegPath to enable rough/fine-cut MP4)"
+}
 if ($GoogleProjectId) {
     Write-Host "GoogleMode   : configured (project=$GoogleProjectId, delivery=$GoogleDeliveryMode)"
 } else {
@@ -200,7 +231,12 @@ try {
 
     $goDir = Split-Path -Parent $GoExe
     $bunDir = Split-Path -Parent $BunExe
-    $env:PATH = "$shimDir;$goDir;$bunDir;$env:PATH"
+    $pathPrefix = "$shimDir;$goDir;$bunDir"
+    if ($FFmpegExe) {
+        $ffmpegDir = Split-Path -Parent $FFmpegExe
+        $pathPrefix = "$pathPrefix;$ffmpegDir"
+    }
+    $env:PATH = "$pathPrefix;$env:PATH"
     $env:GOTOOLCHAIN = "local"
     $env:GOTELEMETRY = "off"
     $env:NEXT_TELEMETRY_DISABLED = "1"
