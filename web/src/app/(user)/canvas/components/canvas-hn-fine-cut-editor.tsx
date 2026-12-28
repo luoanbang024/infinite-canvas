@@ -16,6 +16,7 @@ import {
 } from "@/services/hn/local-handoff";
 import { formatHNDuration } from "./canvas-hn-workbench-media";
 import type { HNPlaylistClip } from "./canvas-hn-sequence-preview";
+import type { HNStoryboardDraft } from "@/services/hn/local-storyboard";
 
 export type HNFineCutClipDraft = {
     trimIn?: number | null;
@@ -213,6 +214,7 @@ export function HNFineCutEditor({
     onChange,
     audioAssets,
     onAudioAssetsChanged,
+    storyboardDraft = null,
     panelActive = true,
     disabled = false,
     request,
@@ -223,6 +225,7 @@ export function HNFineCutEditor({
     onChange: Dispatch<SetStateAction<HNFineCutConfigState>>;
     audioAssets: HNAudioAssetSummary[];
     onAudioAssetsChanged: Dispatch<SetStateAction<HNAudioAssetSummary[]>>;
+    storyboardDraft?: HNStoryboardDraft | null;
     panelActive?: boolean;
     disabled?: boolean;
     request?: typeof fetch;
@@ -377,6 +380,43 @@ export function HNFineCutEditor({
         }
     };
 
+    const validStoryboard =
+        storyboardDraft && hnProjectId && storyboardDraft.projectId === hnProjectId ? storyboardDraft : null;
+
+    const hasStoryboardSubtitles = Boolean(
+        validStoryboard?.shots.some((s) => Boolean(s.subtitleText && s.subtitleText.trim()))
+    );
+
+    const handlePrefillSubtitlesFromStoryboard = () => {
+        if (!validStoryboard || playlist.length === 0) return;
+        const byShotId = new Map<string, string>();
+        let hasAppliedShots = false;
+        for (const s of validStoryboard.shots) {
+            if (s.appliedShotId) {
+                hasAppliedShots = true;
+                byShotId.set(s.appliedShotId, (s.subtitleText ?? "").trim());
+            }
+        }
+        onChange((prev) => {
+            const nextDrafts = { ...prev.clipDrafts };
+            playlist.forEach((clip, idx) => {
+                let sub = "";
+                if (byShotId.has(clip.shotId)) {
+                    sub = byShotId.get(clip.shotId) ?? "";
+                } else if (!hasAppliedShots) {
+                    sub = (validStoryboard.shots[idx]?.subtitleText ?? "").trim();
+                }
+                if (sub) {
+                    nextDrafts[clip.sequenceItemId] = {
+                        ...(nextDrafts[clip.sequenceItemId] ?? {}),
+                        subtitleText: sub,
+                    };
+                }
+            });
+            return { ...prev, clipDrafts: nextDrafts };
+        });
+    };
+
     const audioSelectOptions = useMemo(
         () => [
             { label: "不使用", value: "" },
@@ -445,15 +485,22 @@ export function HNFineCutEditor({
 
             {playlist.length > 0 ? (
                 <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px] opacity-75">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] opacity-75">
                         <span>逐镜入出点裁剪与字幕（自动产出标准 subtitles.srt）</span>
-                        <Checkbox
-                            checked={state.burnSubtitles}
-                            onChange={(e) => onChange({ ...state, burnSubtitles: e.target.checked })}
-                            disabled={disabled || estimate.subtitleCount === 0}
-                        >
-                            <span className="text-[11px]">精剪成片烧录硬字幕</span>
-                        </Checkbox>
+                        <div className="flex items-center gap-2">
+                            {hasStoryboardSubtitles ? (
+                                <Button size="small" onClick={handlePrefillSubtitlesFromStoryboard} disabled={disabled}>
+                                    从剧本一键填入字幕
+                                </Button>
+                            ) : null}
+                            <Checkbox
+                                checked={state.burnSubtitles}
+                                onChange={(e) => onChange({ ...state, burnSubtitles: e.target.checked })}
+                                disabled={disabled || estimate.subtitleCount === 0}
+                            >
+                                <span className="text-[11px]">精剪成片烧录硬字幕</span>
+                            </Checkbox>
+                        </div>
                     </div>
                     <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
                         {playlist.map((clip, idx) => {

@@ -11,6 +11,8 @@ import { HNLocalSequenceExportController, HN_EXPORT_CONFIRMATION, HN_EXPORT_CONT
 import { computeMainSequenceDuration, formatHNDuration, HNShotTakeComparePanel } from "./canvas-hn-workbench-media";
 import { HNProjectReferenceLibrary } from "./canvas-hn-reference-library";
 import { HNJianyingDraftPanel, HNMainSequencePlaylistPlayer } from "./canvas-hn-sequence-preview";
+import { HNStoryboardBreakdownPanel } from "./canvas-hn-storyboard-panel";
+import type { HNStoryboardDraft } from "@/services/hn/local-storyboard";
 
 export function HNWorkbenchOverviewPanel({
     hnProjectId,
@@ -178,6 +180,7 @@ export function CanvasHNWorkbenchDrawer({
     const { modal } = App.useApp();
     const [hnProject, setHnProject] = useState<{ canvasProjectId: string; hnProjectId: string } | null>(null);
     const [snapshot, setSnapshot] = useState<HNWorkbenchSnapshot | null>(null);
+    const [storyboardDraft, setStoryboardDraft] = useState<HNStoryboardDraft | null>(null);
     const [selectedGenerationId, setSelectedGenerationId] = useState<string | null>(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -185,6 +188,8 @@ export function CanvasHNWorkbenchDrawer({
 
     const hnProjectId = hnProject?.canvasProjectId === canvasProjectId ? hnProject.hnProjectId : null;
     const activeSnapshot = snapshot && hnProjectId && snapshot.projectId === hnProjectId ? snapshot : null;
+    const activeStoryboardDraft =
+        storyboardDraft && hnProjectId && storyboardDraft.projectId === hnProjectId ? storyboardDraft : null;
 
     const loadOverview = useCallback(
         async (targetCanvasProjectId: string) => {
@@ -219,11 +224,13 @@ export function CanvasHNWorkbenchDrawer({
             setLoading(false);
             setError(null);
             setSnapshot(null);
+            setStoryboardDraft(null);
             setSelectedGenerationId(null);
             setHnProject((prev) => (prev?.canvasProjectId === canvasProjectId ? prev : null));
             return;
         }
         setSnapshot(null);
+        setStoryboardDraft(null);
         setSelectedGenerationId(null);
         setHnProject((prev) => (prev?.canvasProjectId === canvasProjectId ? prev : null));
         void loadOverview(canvasProjectId);
@@ -336,15 +343,28 @@ export function CanvasHNWorkbenchDrawer({
 
     return (
         <Drawer
-            title="短片工作台（镜头 · 序列 · 精剪与导出）"
+            title="短片工作台（剧本 · 镜头 · 序列 · 精剪与导出）"
             open={open}
-            width={640}
+            width={680}
             onClose={onClose}
             destroyOnHidden={false}
         >
             <Tabs
                 defaultActiveKey="overview"
                 items={[
+                    {
+                        key: "storyboard",
+                        label: "剧本拆镜",
+                        children: (
+                            <HNStoryboardBreakdownPanel
+                                hnProjectId={hnProjectId}
+                                panelActive={open}
+                                onDraftChanged={setStoryboardDraft}
+                                onApplied={() => void loadOverview(canvasProjectId)}
+                                request={request}
+                            />
+                        ),
+                    },
                     {
                         key: "overview",
                         label: "镜头与成片挑选",
@@ -406,6 +426,7 @@ export function CanvasHNWorkbenchDrawer({
                                     hnProjectId={hnProjectId}
                                     mainSequenceCount={activeSnapshot?.mainSequence.length ?? 0}
                                     snapshot={activeSnapshot}
+                                    storyboardDraft={activeStoryboardDraft}
                                     panelActive={open}
                                     request={request}
                                 />

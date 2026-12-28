@@ -26,6 +26,7 @@ import {
     HNFineCutEditor,
     type HNFineCutConfigState,
 } from "./canvas-hn-fine-cut-editor";
+import type { HNStoryboardDraft } from "@/services/hn/local-storyboard";
 
 export type HNPlaylistClip = {
     sequenceItemId: string;
@@ -336,12 +337,14 @@ export function HNJianyingDraftPanel({
     hnProjectId,
     mainSequenceCount,
     snapshot = null,
+    storyboardDraft = null,
     panelActive = true,
     request,
 }: {
     hnProjectId: string | null;
     mainSequenceCount: number;
     snapshot?: HNWorkbenchSnapshot | null;
+    storyboardDraft?: HNStoryboardDraft | null;
     panelActive?: boolean;
     request?: typeof fetch;
 }) {
@@ -655,6 +658,7 @@ export function HNJianyingDraftPanel({
                     onChange={setFineCutState}
                     audioAssets={audioAssets}
                     onAudioAssetsChanged={setAudioAssets}
+                    storyboardDraft={storyboardDraft}
                     panelActive={panelActive}
                     disabled={creating}
                     request={request}

@@ -20,7 +20,7 @@ func New() *gin.Engine {
 	}
 	providerRequest := func(r *http.Request) bool {
 		return r.URL.Path == "/api/hn/providers/status" ||
-			(strings.HasPrefix(r.URL.Path, "/api/hn/projects/") && (strings.HasSuffix(r.URL.Path, "/workbench") || strings.HasSuffix(r.URL.Path, "/handoffs") || strings.Contains(r.URL.Path, "/handoffs/") || strings.HasSuffix(r.URL.Path, "/submit") || strings.HasSuffix(r.URL.Path, "/execution") || strings.HasSuffix(r.URL.Path, "/poll-archive") || (strings.HasSuffix(r.URL.Path, "/content") && (strings.Contains(r.URL.Path, "/results/") || strings.Contains(r.URL.Path, "/references/")))))
+			(strings.HasPrefix(r.URL.Path, "/api/hn/projects/") && (strings.HasSuffix(r.URL.Path, "/workbench") || strings.Contains(r.URL.Path, "/storyboard/") || strings.HasSuffix(r.URL.Path, "/handoffs") || strings.Contains(r.URL.Path, "/handoffs/") || strings.HasSuffix(r.URL.Path, "/submit") || strings.HasSuffix(r.URL.Path, "/execution") || strings.HasSuffix(r.URL.Path, "/poll-archive") || (strings.HasSuffix(r.URL.Path, "/content") && (strings.Contains(r.URL.Path, "/results/") || strings.Contains(r.URL.Path, "/references/")))))
 	}
 	recoveryRequest := func(r *http.Request) bool {
 		return providerRequest(r) || exportRequest(r) || reorderRequest(r) || strings.HasPrefix(r.URL.Path, "/api/hn/projects/") && (strings.Contains(r.URL.Path, "/placement-commands") || r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/items"))
@@ -65,6 +65,22 @@ func New() *gin.Engine {
 		handler.HNWorkbenchSnapshot(c.Writer, c.Request, c.Param("projectId"))
 	})
 	api.OPTIONS("/hn/projects/:projectId/workbench", func(c *gin.Context) { handler.HNProviderOptions(c.Writer, c.Request, true) })
+	api.GET("/hn/projects/:projectId/storyboard/status", func(c *gin.Context) {
+		handler.HNStoryboardStatus(c.Writer, c.Request, c.Param("projectId"))
+	})
+	api.OPTIONS("/hn/projects/:projectId/storyboard/status", func(c *gin.Context) { handler.HNProviderOptions(c.Writer, c.Request, true) })
+	api.POST("/hn/projects/:projectId/storyboard/breakdown", func(c *gin.Context) {
+		handler.HNStoryboardBreakdown(c.Writer, c.Request, c.Param("projectId"))
+	})
+	api.OPTIONS("/hn/projects/:projectId/storyboard/breakdown", func(c *gin.Context) { handler.HNProviderOptions(c.Writer, c.Request, false) })
+	api.POST("/hn/projects/:projectId/storyboard/import", func(c *gin.Context) {
+		handler.HNStoryboardImport(c.Writer, c.Request, c.Param("projectId"))
+	})
+	api.OPTIONS("/hn/projects/:projectId/storyboard/import", func(c *gin.Context) { handler.HNProviderOptions(c.Writer, c.Request, false) })
+	api.POST("/hn/projects/:projectId/storyboard/apply", func(c *gin.Context) {
+		handler.HNStoryboardApply(c.Writer, c.Request, c.Param("projectId"))
+	})
+	api.OPTIONS("/hn/projects/:projectId/storyboard/apply", func(c *gin.Context) { handler.HNProviderOptions(c.Writer, c.Request, false) })
 	api.GET("/hn/projects/:projectId/handoffs", func(c *gin.Context) {
 		handler.HNListHandoffs(c.Writer, c.Request, c.Param("projectId"))
 	})

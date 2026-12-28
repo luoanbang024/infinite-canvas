@@ -23,6 +23,7 @@ param(
     [string]$GoPath = "",
     [string]$BunPath = "",
     [string]$FFmpegPath = "",
+    [string]$GeminiCLIPath = "",
     [string]$GoModCache = "",
     [string]$GoBuildCache = "",
     [string]$GoogleProjectId = "",
@@ -125,6 +126,10 @@ $FFmpegExe = Resolve-OptionalTool $FFmpegPath "ffmpeg" @(
     "C:\ffmpeg6.0\bin\ffmpeg.exe",
     "C:\ffmpeg\bin\ffmpeg.exe"
 )
+$GeminiCLIExe = Resolve-OptionalTool $GeminiCLIPath "gemini" @(
+    (Join-Path $workspaceRoot "temp\toolchain\gemini-cli\node_modules\.bin\gemini.exe"),
+    (Join-Path $workspaceRoot "temp\toolchain\gemini-cli\node_modules\.bin\gemini.cmd")
+)
 
 if (-not $GoModCache) {
     $fallbackMod = Join-Path $workspaceRoot "temp\go-mod-cache"
@@ -159,6 +164,11 @@ if ($FFmpegExe) {
 } else {
     Write-Host "FFmpeg       : not found (FCPXML/SRT still works; pass -FFmpegPath to enable rough/fine-cut MP4)"
 }
+if ($GeminiCLIExe) {
+    Write-Host "GeminiCLI    : $GeminiCLIExe"
+} else {
+    Write-Host "GeminiCLI    : not found (web JSON import still works; install @google/gemini-cli to enable auto-breakdown)"
+}
 if ($GoogleProjectId) {
     Write-Host "GoogleMode   : configured (project=$GoogleProjectId, delivery=$GoogleDeliveryMode)"
 } else {
@@ -174,7 +184,8 @@ $prevEnv = @{}
 $managedVars = @(
     "PATH", "GOTOOLCHAIN", "GOPROXY", "GOTELEMETRY", "GOMODCACHE", "GOCACHE",
     "NEXT_TELEMETRY_DISABLED", "PORT", "HN_PROJECTS_ROOT", "DATABASE_DSN", "AI_LOG_DIR",
-    "GIN_MODE", "API_BASE_URL", "HN_GOOGLE_PROJECT_ID", "HN_GOOGLE_DELIVERY_MODE", "HN_GOOGLE_OUTPUT_BUCKET"
+    "GIN_MODE", "API_BASE_URL", "HN_GOOGLE_PROJECT_ID", "HN_GOOGLE_DELIVERY_MODE", "HN_GOOGLE_OUTPUT_BUCKET",
+    "HN_GEMINI_CLI_PATH", "HN_GEMINI_PROFILES_ROOT"
 )
 foreach ($k in $managedVars) {
     $prevEnv[$k] = [System.Environment]::GetEnvironmentVariable($k, "Process")
@@ -289,6 +300,10 @@ try {
     $env:DATABASE_DSN = $dbPath
     $env:AI_LOG_DIR = $aiLogDir
     $env:GIN_MODE = "release"
+    $env:HN_GEMINI_PROFILES_ROOT = Join-Path $DataDir "gemini-profiles"
+    if ($GeminiCLIExe) {
+        $env:HN_GEMINI_CLI_PATH = $GeminiCLIExe
+    }
     if ($GoogleProjectId) {
         $env:HN_GOOGLE_PROJECT_ID = $GoogleProjectId
         $env:HN_GOOGLE_DELIVERY_MODE = $GoogleDeliveryMode

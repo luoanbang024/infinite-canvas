@@ -261,4 +261,38 @@ func TestHNProviderRoutesLogSuppressionAndCORS(t *testing.T) {
 	if strings.Contains(logBuf.String(), "/handoffs") {
 		t.Fatalf("handoff routes must suppress Gin default logger, got log: %s", logBuf.String())
 	}
+
+	// 8. Storyboard routes: OPTIONS preflight + GET status + zero Gin access log.
+	for _, tc := range []struct {
+		method string
+		path   string
+		reqHdr string
+	}{
+		{http.MethodGet, "/api/hn/projects/" + mediaProj + "/storyboard/status", "X-HN-Local-Request"},
+		{http.MethodPost, "/api/hn/projects/" + mediaProj + "/storyboard/breakdown", "Content-Type, X-HN-Local-Request"},
+		{http.MethodPost, "/api/hn/projects/" + mediaProj + "/storyboard/import", "Content-Type, X-HN-Local-Request"},
+		{http.MethodPost, "/api/hn/projects/" + mediaProj + "/storyboard/apply", "Content-Type, X-HN-Local-Request"},
+	} {
+		opt := httptest.NewRequest(http.MethodOptions, "http://127.0.0.1:8080"+tc.path, nil)
+		opt.RemoteAddr = "127.0.0.1:12345"
+		opt.Header.Set("Origin", "http://127.0.0.1:3000")
+		opt.Header.Set("Access-Control-Request-Method", tc.method)
+		opt.Header.Set("Access-Control-Request-Headers", tc.reqHdr)
+		rec = httptest.NewRecorder()
+		r.ServeHTTP(rec, opt)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("expected 204 for OPTIONS %s, got %d body=%s", tc.path, rec.Code, rec.Body.String())
+		}
+	}
+	sbGet := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/hn/projects/"+mediaProj+"/storyboard/status", nil)
+	sbGet.RemoteAddr = "127.0.0.1:12345"
+	sbGet.Header.Set("X-HN-Local-Request", "1")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, sbGet)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"profiles"`) {
+		t.Fatalf("expected 200 storyboard status, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(logBuf.String(), "/storyboard/") {
+		t.Fatalf("storyboard routes must suppress Gin default logger, got log: %s", logBuf.String())
+	}
 }
