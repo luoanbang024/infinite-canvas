@@ -10,3 +10,37 @@ data/
 web/public/InfiniteCanvas-ComfyBridge*
 .DS_Store
 .idea
+
+# Local databases & SQLite indexes
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+
+# Local secrets & credentials
+*.dpapi
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Dependencies & build artifacts
+dist/
+build/
+target/
+__pycache__/
+.venv/
+
+# Local media assets, thumbnail caches & large archives
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.wav
+*.mp3
+*.zip
+*.7z
+*.rar
+*.tar.gz
+
